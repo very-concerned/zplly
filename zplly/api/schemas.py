@@ -1,0 +1,129 @@
+"""Pydantic models for HTTP request and response bodies."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from zplly.jobs import BlockedReason, JobStatus, JobView
+from zplly.manager import PrinterView
+from zplly.printers.base import PrinterStatus
+from zplly.templates import Template
+
+
+class ErrorDetail(BaseModel):
+    code: str
+    message: str
+
+
+class ErrorResponse(BaseModel):
+    error: ErrorDetail
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok"] = "ok"
+
+
+class PrintRequest(BaseModel):
+    """Request body for submitting a print job."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    printer: str = Field(min_length=1, max_length=64)
+    template: str = Field(min_length=1, max_length=64)
+    data: dict[str, str | int | float | bool] = Field(default_factory=dict)
+    reference: str | None = Field(default=None, min_length=1, max_length=256)
+
+
+class JobResponse(BaseModel):
+    id: str
+    status: JobStatus
+    printer: str
+    template: str
+    reference: str | None
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+    bytes_total: int
+    bytes_written: int | None
+    error: ErrorDetail | None
+    blocked_reason: BlockedReason | None
+
+    @classmethod
+    def from_view(cls, view: JobView) -> JobResponse:
+        return cls(
+            id=view.id,
+            status=view.status,
+            printer=view.printer_id,
+            template=view.template_id,
+            reference=view.reference,
+            created_at=view.created_at,
+            started_at=view.started_at,
+            finished_at=view.finished_at,
+            bytes_total=view.total_bytes,
+            bytes_written=view.bytes_written,
+            error=(
+                None
+                if view.error is None
+                else ErrorDetail(code=view.error.code, message=view.error.message)
+            ),
+            blocked_reason=view.blocked_reason,
+        )
+
+
+class PrinterResponse(BaseModel):
+    id: str
+    name: str
+    status: PrinterStatus
+    device_path: str | None
+    pending_jobs: int
+    last_seen_at: datetime | None
+    error: ErrorDetail | None
+
+    @classmethod
+    def from_view(cls, view: PrinterView) -> PrinterResponse:
+        return cls(
+            id=view.id,
+            name=view.name,
+            status=view.status,
+            device_path=view.device_path,
+            pending_jobs=view.pending_jobs,
+            last_seen_at=view.last_seen_at,
+            error=(
+                None
+                if view.error is None
+                else ErrorDetail(code=view.error.code, message=view.error.message)
+            ),
+        )
+
+
+class TemplateSummary(BaseModel):
+    id: str
+    name: str
+    description: str | None
+    placeholders: list[str]
+
+    @classmethod
+    def from_template(cls, template: Template) -> TemplateSummary:
+        return cls(
+            id=template.id,
+            name=template.name,
+            description=template.description,
+            placeholders=list(template.compiled.placeholders),
+        )
+
+
+class TemplateDetail(TemplateSummary):
+    zpl: str
+
+    @classmethod
+    def from_template(cls, template: Template) -> TemplateDetail:
+        return cls(
+            id=template.id,
+            name=template.name,
+            description=template.description,
+            placeholders=list(template.compiled.placeholders),
+            zpl=template.zpl,
+        )

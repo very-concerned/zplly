@@ -1,0 +1,112 @@
+"""HTTP endpoints for printing, jobs, printers, and templates."""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi import status as http_status
+
+from zplly.api.schemas import (
+    HealthResponse,
+    JobResponse,
+    PrinterResponse,
+    PrintRequest,
+    TemplateDetail,
+    TemplateSummary,
+)
+from zplly.errors import JobNotFoundError, PrinterNotFoundError, TemplateNotFoundError
+from zplly.jobs import JobStatus
+from zplly.manager import PrintManager
+
+router = APIRouter()
+
+
+def get_manager(request: Request) -> PrintManager:
+    manager: object = getattr(request.app.state, "manager", None)
+    if not isinstance(manager, PrintManager):
+        raise RuntimeError("print manager is not configured on the application")
+    return manager
+
+
+ManagerDep = Annotated[PrintManager, Depends(get_manager)]
+
+
+@router.get("/healthz", response_model=HealthResponse, tags=["system"])
+async def healthz() -> HealthResponse:
+    return HealthResponse()
+
+
+@router.post(
+    "/api/v1/print",
+    response_model=JobResponse,
+    status_code=http_status.HTTP_202_ACCEPTED,
+    tags=["printing"],
+)
+async def submit_print(payload: PrintRequest, manager: ManagerDep) -> JobResponse:
+    view = manager.submit(
+        printer_id=payload.printer,
+        template_id=payload.template,
+        data=payload.data,
+        reference=payload.reference,
+    )
+    return JobResponse.from_view(view)
+
+
+@router.get("/api/v1/jobs", response_model=list[JobResponse], tags=["jobs"])
+async def list_jobs(
+    manager: ManagerDep,
+    printer: str | None = None,
+    status: Annotated[JobStatus | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+) -> list[JobResponse]:
+    return [
+        JobResponse.from_view(view)
+        for view in manager.list_jobs(printer_id=printer, status=status, limit=limit)
+    ]
+
+
+@router.get("/api/v1/jobs/{job_id}", response_model=JobResponse, tags=["jobs"])
+async def get_job(job_id: str, manager: ManagerDep) -> JobResponse:
+    view = manager.get_job(job_id)
+    if view is None:
+        raise JobNotFoundError(job_id)
+    return JobResponse.from_view(view)
+
+
+@router.delete("/api/v1/jobs/{job_id}", response_model=JobResponse, tags=["jobs"])
+async def cancel_job(job_id: str, manager: ManagerDep) -> JobResponse:
+    return JobResponse.from_view(manager.cancel_job(job_id))
+
+
+@router.get("/api/v1/printers", response_model=list[PrinterResponse], tags=["printers"])
+async def list_printers(manager: ManagerDep) -> list[PrinterResponse]:
+    return [PrinterResponse.from_view(view) for view in manager.list_printers()]
+
+
+@router.get("/api/v1/printers/{printer_id}", response_model=PrinterResponse, tags=["printers"])
+async def get_printer(printer_id: str, manager: ManagerDep) -> PrinterResponse:
+    view = manager.get_printer(printer_id)
+    if view is None:
+        raise PrinterNotFoundError(printer_id)
+    return PrinterResponse.from_view(view)
+
+
+@router.get("/api/v1/templates", response_model=list[TemplateSummary], tags=["templates"])
+async def list_templates(manager: ManagerDep) -> list[TemplateSummary]:
+    return [
+        TemplateSummary.from_template(template)
+        for template in sorted(manager.templates.values(), key=lambda item: item.id)
+    ]
+
+
+@router.get(
+    "/api/v1/templates/{template_id}",
+    response_model=TemplateDetail,
+    tags=["templates"],
+)
+async def get_template(template_id: str, manager: ManagerDep) -> TemplateDetail:
+    template = manager.templates.get(template_id)
+    if template is None:
+        raise TemplateNotFoundError(template_id)
+    return TemplateDetail.from_template(template)

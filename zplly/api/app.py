@@ -1,0 +1,91 @@
+"""FastAPI application factory and exception handling."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from zplly import __version__
+from zplly.api.errors import error_response, map_domain_error
+from zplly.api.middleware import RequestSizeLimitMiddleware
+from zplly.api.routes import router
+from zplly.api.schemas import ErrorResponse
+from zplly.errors import ZpllyError
+from zplly.manager import PrintManager
+
+_ERROR_RESPONSES: dict[int | str, dict[str, object]] = {
+    400: {"model": ErrorResponse},
+    404: {"model": ErrorResponse},
+    409: {"model": ErrorResponse},
+    413: {"model": ErrorResponse},
+    422: {"model": ErrorResponse},
+    429: {"model": ErrorResponse},
+}
+
+
+def create_app(manager: PrintManager) -> FastAPI:
+    """Build the FastAPI application around a print manager."""
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
+        await manager.start()
+        try:
+            yield
+        finally:
+            await manager.stop()
+
+    app = FastAPI(
+        title="zplly",
+        version=__version__,
+        description="Render ZPL templates and print them to local USB label printers.",
+        lifespan=lifespan,
+        responses=_ERROR_RESPONSES,
+    )
+    app.state.manager = manager
+    app.add_middleware(
+        RequestSizeLimitMiddleware,
+        max_bytes=manager.config.queue.max_request_bytes,
+    )
+    app.include_router(router)
+
+    app.add_exception_handler(ZpllyError, _handle_zplly_error)
+    app.add_exception_handler(RequestValidationError, _handle_validation_error)
+    app.add_exception_handler(StarletteHTTPException, _handle_http_exception)
+    return app
+
+
+async def _handle_zplly_error(_request: Request, exc: Exception) -> JSONResponse:
+    if not isinstance(exc, ZpllyError):
+        return error_response(500, "internal_error", "An unexpected error occurred")
+    status_code, code, message = map_domain_error(exc)
+    return error_response(status_code, code, message)
+
+
+async def _handle_validation_error(_request: Request, exc: Exception) -> JSONResponse:
+    if not isinstance(exc, RequestValidationError):
+        return error_response(422, "validation_error", "Request validation failed")
+
+    messages: list[str] = []
+    for error in exc.errors():
+        location = ".".join(str(part) for part in error.get("loc", ()))
+        detail = str(error.get("msg", "invalid value"))
+        messages.append(f"{location}: {detail}" if location else detail)
+    return error_response(
+        422,
+        "validation_error",
+        "; ".join(messages) if messages else "Request validation failed",
+    )
+
+
+async def _handle_http_exception(_request: Request, exc: Exception) -> Response:
+    if not isinstance(exc, StarletteHTTPException):
+        return error_response(500, "internal_error", "An unexpected error occurred")
+    codes = {404: "not_found", 405: "method_not_allowed"}
+    code = codes.get(exc.status_code, "http_error")
+    message = exc.detail if isinstance(exc.detail, str) else "HTTP error"
+    return error_response(exc.status_code, code, message, headers=exc.headers)

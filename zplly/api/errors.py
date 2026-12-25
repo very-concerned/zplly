@@ -1,0 +1,58 @@
+"""Consistent error envelopes for the HTTP API."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+from fastapi.responses import JSONResponse
+
+from zplly.errors import (
+    InvalidFieldValueError,
+    JobNotCancellableError,
+    JobNotFoundError,
+    MissingFieldValueError,
+    PrinterNotFoundError,
+    QueueFullError,
+    RenderedTooLargeError,
+    TemplateNotFoundError,
+    ZpllyError,
+)
+
+
+def error_payload(code: str, message: str) -> dict[str, object]:
+    return {"error": {"code": code, "message": message}}
+
+
+def error_response(
+    status_code: int,
+    code: str,
+    message: str,
+    *,
+    headers: Mapping[str, str] | None = None,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content=error_payload(code, message),
+        headers=headers,
+    )
+
+
+def map_domain_error(exc: ZpllyError) -> tuple[int, str, str]:
+    """Map an expected application error to HTTP status, code, and message."""
+    if isinstance(exc, PrinterNotFoundError):
+        return 404, "printer_not_found", str(exc)
+    if isinstance(exc, TemplateNotFoundError):
+        return 404, "template_not_found", str(exc)
+    if isinstance(exc, MissingFieldValueError):
+        return 422, "missing_value", str(exc)
+    if isinstance(exc, InvalidFieldValueError):
+        return 422, "invalid_value", str(exc)
+    if isinstance(exc, RenderedTooLargeError):
+        return 413, "rendered_zpl_too_large", str(exc)
+    if isinstance(exc, QueueFullError):
+        return 429, "queue_full", str(exc)
+    if isinstance(exc, JobNotFoundError):
+        return 404, "job_not_found", str(exc)
+    if isinstance(exc, JobNotCancellableError):
+        return 409, "job_not_cancellable", str(exc)
+    return 500, "internal_error", "An unexpected error occurred"

@@ -1,0 +1,408 @@
+from __future__ import annotations
+
+import time
+import unittest
+
+from fastapi.testclient import TestClient
+from httpx2 import Response
+
+from tests.fakes import FakeBackend
+from tests.helpers import make_config, make_printer, make_template
+from zplly.api.app import create_app
+from zplly.config import Config, QueueConfig
+from zplly.manager import PrintManager
+from zplly.templates import Template
+
+
+def as_object(value: object) -> dict[str, object]:
+    if not isinstance(value, dict):
+        raise AssertionError(f"expected a JSON object, got {type(value).__name__}")
+    result: dict[str, object] = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            raise AssertionError("expected string JSON object keys")
+        item_value: object = item
+        result[key] = item_value
+    return result
+
+
+def object_body(response: Response) -> dict[str, object]:
+    body: object = response.json()
+    return as_object(body)
+
+
+def list_body(response: Response) -> list[dict[str, object]]:
+    body: object = response.json()
+    if not isinstance(body, list):
+        raise AssertionError(f"expected a JSON list, got {type(body).__name__}")
+    items: list[dict[str, object]] = []
+    for item in body:
+        item_value: object = item
+        items.append(as_object(item_value))
+    return items
+
+
+def error_code(body: dict[str, object]) -> str:
+    error = as_object(body["error"])
+    code = error["code"]
+    if not isinstance(code, str):
+        raise AssertionError("error code is not a string")
+    return code
+
+
+class ApiTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.backend = FakeBackend()
+        self.backend.set_online("shipping")
+
+    def make_client(
+        self,
+        *,
+        config: Config | None = None,
+        templates: dict[str, Template] | None = None,
+    ) -> TestClient:
+        manager = PrintManager(
+            config or make_config(make_printer("shipping")),
+            templates or {"shipping": make_template("shipping")},
+            {"usb": self.backend},
+        )
+        return self.enterContext(TestClient(create_app(manager)))
+
+    def wait_for_job(
+        self,
+        client: TestClient,
+        job_id: str,
+        status: str = "completed",
+    ) -> dict[str, object]:
+        deadline = time.monotonic() + 1.0
+        last_body: dict[str, object] | None = None
+        while time.monotonic() < deadline:
+            response = client.get(f"/api/v1/jobs/{job_id}")
+            self.assertEqual(response.status_code, 200)
+            body = object_body(response)
+            last_body = body
+            if body["status"] == status:
+                return body
+            time.sleep(0.005)
+        raise AssertionError(f"job did not reach {status}; last body: {last_body}")
+
+    def test_healthz(self) -> None:
+        client = self.make_client()
+        response = client.get("/healthz")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(object_body(response), {"status": "ok"})
+
+    def test_swagger_docs_are_enabled(self) -> None:
+        client = self.make_client()
+        docs = client.get("/docs")
+        self.assertEqual(docs.status_code, 200)
+        self.assertIn("text/html", docs.headers.get("content-type", ""))
+        self.assertIn("swagger", docs.text.lower())
+
+        openapi = client.get("/openapi.json")
+        self.assertEqual(openapi.status_code, 200)
+        schema = object_body(openapi)
+        paths = as_object(schema["paths"])
+        self.assertIn("/api/v1/print", paths)
+        self.assertIn("/healthz", paths)
+
+    def test_print_success_and_job_status(self) -> None:
+        client = self.make_client()
+        response = client.post(
+            "/api/v1/print",
+            json={
+                "printer": "shipping",
+                "template": "shipping",
+                "data": {"name": "Ada"},
+                "reference": "order-1234",
+            },
+        )
+        self.assertEqual(response.status_code, 202)
+        created = object_body(response)
+        self.assertEqual(created["printer"], "shipping")
+        self.assertEqual(created["template"], "shipping")
+        self.assertEqual(created["reference"], "order-1234")
+        self.assertEqual(created["status"], "queued")
+        self.assertIsNone(created["blocked_reason"])
+        self.assertNotIn("zpl", created)
+        self.assertNotIn("data", created)
+        job_id = created["id"]
+        self.assertIsInstance(job_id, str)
+        assert isinstance(job_id, str)
+
+        completed = self.wait_for_job(client, job_id)
+        self.assertEqual(completed["status"], "completed")
+        self.assertEqual(completed["bytes_written"], completed["bytes_total"])
+        self.assertIsNone(completed["error"])
+        self.assertIsNone(completed["blocked_reason"])
+        self.assertIsNotNone(completed["started_at"])
+        self.assertIsNotNone(completed["finished_at"])
+        self.assertEqual(len(self.backend.sent), 1)
+        self.assertEqual(self.backend.sent[0].data, b"^XA^FH_^FDHello Ada^FS^XZ")
+
+        fetched = client.get(f"/api/v1/jobs/{job_id}")
+        self.assertEqual(fetched.status_code, 200)
+        self.assertEqual(object_body(fetched), completed)
+
+    def test_print_converts_boolean_data(self) -> None:
+        client = self.make_client()
+        response = client.post(
+            "/api/v1/print",
+            json={"printer": "shipping", "template": "shipping", "data": {"name": True}},
+        )
+        self.assertEqual(response.status_code, 202)
+        job_id = object_body(response)["id"]
+        assert isinstance(job_id, str)
+        self.wait_for_job(client, job_id)
+        self.assertEqual(self.backend.sent[0].data, b"^XA^FH_^FDHello true^FS^XZ")
+
+    def test_offline_printer_holds_job_then_completes(self) -> None:
+        self.backend.set_offline("shipping")
+        client = self.make_client()
+        response = client.post(
+            "/api/v1/print",
+            json={"printer": "shipping", "template": "shipping", "data": {"name": "Ada"}},
+        )
+        self.assertEqual(response.status_code, 202)
+        created = object_body(response)
+        self.assertEqual(created["blocked_reason"], "printer_offline")
+        job_id = created["id"]
+        assert isinstance(job_id, str)
+
+        printer_response = client.get("/api/v1/printers/shipping")
+        self.assertEqual(printer_response.status_code, 200)
+        printer = object_body(printer_response)
+        self.assertEqual(printer["status"], "offline")
+        self.assertEqual(printer["pending_jobs"], 1)
+        self.assertEqual(as_object(printer["error"])["code"], "device_not_found")
+        self.assertEqual(self.backend.sent, [])
+
+        self.backend.set_online("shipping")
+        self.wait_for_job(client, job_id)
+        self.assertEqual(len(self.backend.sent), 1)
+
+    def test_submission_error_envelopes(self) -> None:
+        client = self.make_client()
+
+        response = client.post(
+            "/api/v1/print",
+            json={"printer": "shipping", "template": "shipping", "data": {}},
+        )
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(error_code(object_body(response)), "missing_value")
+
+        response = client.post(
+            "/api/v1/print",
+            json={"printer": "missing", "template": "shipping", "data": {"name": "Ada"}},
+        )
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(error_code(object_body(response)), "printer_not_found")
+
+        response = client.post(
+            "/api/v1/print",
+            json={"printer": "shipping", "template": "missing", "data": {"name": "Ada"}},
+        )
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(error_code(object_body(response)), "template_not_found")
+
+        self.assertEqual(len(client.get("/api/v1/jobs").json()), 0)
+        self.assertEqual(self.backend.sent, [])
+
+    def test_request_validation_envelope(self) -> None:
+        client = self.make_client()
+        invalid_requests: list[object] = [
+            {"printer": "shipping", "template": "shipping", "data": {"name": None}},
+            {"printer": "shipping", "template": "shipping", "data": {"name": ["Ada"]}},
+            {"printer": "shipping", "template": "shipping", "data": {"name": {"first": "Ada"}}},
+            {"printer": "shipping", "template": "shipping", "data": [], "extra": 1},
+            {"printer": "", "template": "shipping", "data": {"name": "Ada"}},
+        ]
+        for payload in invalid_requests:
+            with self.subTest(payload=payload):
+                response = client.post("/api/v1/print", json=payload)
+                self.assertEqual(response.status_code, 422)
+                body = object_body(response)
+                self.assertEqual(error_code(body), "validation_error")
+                self.assertEqual(set(body), {"error"})
+
+    def test_rendered_zpl_too_large(self) -> None:
+        client = self.make_client(
+            config=make_config(
+                make_printer("shipping"),
+                queue=QueueConfig(max_zpl_bytes=5),
+            )
+        )
+        response = client.post(
+            "/api/v1/print",
+            json={"printer": "shipping", "template": "shipping", "data": {"name": "Ada"}},
+        )
+        self.assertEqual(response.status_code, 413)
+        self.assertEqual(error_code(object_body(response)), "rendered_zpl_too_large")
+
+    def test_queue_full_returns_429_and_cancel_frees_space(self) -> None:
+        self.backend.set_offline("shipping")
+        client = self.make_client(
+            config=make_config(
+                make_printer("shipping"),
+                queue=QueueConfig(max_pending_per_printer=1),
+            )
+        )
+        first = client.post(
+            "/api/v1/print",
+            json={"printer": "shipping", "template": "shipping", "data": {"name": "Ada"}},
+        )
+        self.assertEqual(first.status_code, 202)
+        first_id = object_body(first)["id"]
+        assert isinstance(first_id, str)
+
+        second = client.post(
+            "/api/v1/print",
+            json={"printer": "shipping", "template": "shipping", "data": {"name": "Grace"}},
+        )
+        self.assertEqual(second.status_code, 429)
+        self.assertEqual(error_code(object_body(second)), "queue_full")
+
+        cancelled = client.delete(f"/api/v1/jobs/{first_id}")
+        self.assertEqual(cancelled.status_code, 200)
+        self.assertEqual(object_body(cancelled)["status"], "cancelled")
+
+        third = client.post(
+            "/api/v1/print",
+            json={"printer": "shipping", "template": "shipping", "data": {"name": "Grace"}},
+        )
+        self.assertEqual(third.status_code, 202)
+
+    def test_job_not_found_cancel_conflict_and_list_filters(self) -> None:
+        self.backend.set_offline("shipping")
+        client = self.make_client()
+
+        missing = client.get("/api/v1/jobs/missing")
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(error_code(object_body(missing)), "job_not_found")
+        missing_cancel = client.delete("/api/v1/jobs/missing")
+        self.assertEqual(missing_cancel.status_code, 404)
+
+        first = client.post(
+            "/api/v1/print",
+            json={"printer": "shipping", "template": "shipping", "data": {"name": "Ada"}},
+        )
+        second = client.post(
+            "/api/v1/print",
+            json={"printer": "shipping", "template": "shipping", "data": {"name": "Grace"}},
+        )
+        first_id = object_body(first)["id"]
+        second_id = object_body(second)["id"]
+        assert isinstance(first_id, str) and isinstance(second_id, str)
+
+        cancelled = client.delete(f"/api/v1/jobs/{first_id}")
+        self.assertEqual(cancelled.status_code, 200)
+        self.assertEqual(object_body(cancelled)["status"], "cancelled")
+        again = client.delete(f"/api/v1/jobs/{first_id}")
+        self.assertEqual(again.status_code, 409)
+        again_body = object_body(again)
+        self.assertEqual(error_code(again_body), "job_not_cancellable")
+        self.assertIsInstance(as_object(again_body["error"])["message"], str)
+
+        all_jobs = list_body(client.get("/api/v1/jobs"))
+        self.assertEqual([job["id"] for job in all_jobs], [second_id, first_id])
+        cancelled_jobs = list_body(client.get("/api/v1/jobs?status=cancelled"))
+        self.assertEqual([job["id"] for job in cancelled_jobs], [first_id])
+        limited = list_body(client.get("/api/v1/jobs?limit=1"))
+        self.assertEqual([job["id"] for job in limited], [second_id])
+        by_printer = list_body(client.get("/api/v1/jobs?printer=shipping"))
+        self.assertEqual(len(by_printer), 2)
+        self.assertEqual(list_body(client.get("/api/v1/jobs?printer=missing")), [])
+
+        invalid_status = client.get("/api/v1/jobs?status=bogus")
+        self.assertEqual(invalid_status.status_code, 422)
+        self.assertEqual(error_code(object_body(invalid_status)), "validation_error")
+        invalid_limit = client.get("/api/v1/jobs?limit=0")
+        self.assertEqual(invalid_limit.status_code, 422)
+
+    def test_printer_and_template_endpoints(self) -> None:
+        templates = {
+            "shipping": make_template("shipping"),
+            "returns": make_template(
+                "returns",
+                zpl="^XA^FDReturn ${order_id}^FS^XZ",
+            ),
+        }
+        client = self.make_client(templates=templates)
+
+        printers = list_body(client.get("/api/v1/printers"))
+        self.assertEqual(len(printers), 1)
+        self.assertEqual(printers[0]["id"], "shipping")
+        self.assertEqual(printers[0]["status"], "online")
+        self.assertEqual(printers[0]["device_path"], "/dev/fake-shipping")
+        self.assertEqual(printers[0]["pending_jobs"], 0)
+        self.assertIsNone(printers[0]["error"])
+        self.assertIsNotNone(printers[0]["last_seen_at"])
+
+        missing_printer = client.get("/api/v1/printers/missing")
+        self.assertEqual(missing_printer.status_code, 404)
+        self.assertEqual(error_code(object_body(missing_printer)), "printer_not_found")
+
+        summaries = list_body(client.get("/api/v1/templates"))
+        self.assertEqual([item["id"] for item in summaries], ["returns", "shipping"])
+        self.assertEqual(summaries[0]["placeholders"], ["order_id"])
+        self.assertNotIn("zpl", summaries[0])
+
+        detail = object_body(client.get("/api/v1/templates/shipping"))
+        self.assertEqual(detail["id"], "shipping")
+        self.assertEqual(detail["placeholders"], ["name"])
+        zpl = detail["zpl"]
+        self.assertIsInstance(zpl, str)
+        assert isinstance(zpl, str)
+        self.assertIn("^FDHello ${name}^FS", zpl)
+
+        missing_template = client.get("/api/v1/templates/missing")
+        self.assertEqual(missing_template.status_code, 404)
+        self.assertEqual(error_code(object_body(missing_template)), "template_not_found")
+
+    def test_unknown_route_and_method_error_envelopes(self) -> None:
+        client = self.make_client()
+        not_found = client.get("/api/v1/nope")
+        self.assertEqual(not_found.status_code, 404)
+        self.assertEqual(error_code(object_body(not_found)), "not_found")
+
+        method_not_allowed = client.post("/healthz")
+        self.assertEqual(method_not_allowed.status_code, 405)
+        self.assertEqual(error_code(object_body(method_not_allowed)), "method_not_allowed")
+
+    def test_request_body_limit_uses_error_envelope(self) -> None:
+        client = self.make_client(
+            config=make_config(
+                make_printer("shipping"),
+                queue=QueueConfig(max_request_bytes=200),
+            )
+        )
+        payload = {
+            "printer": "shipping",
+            "template": "shipping",
+            "data": {"name": "Ada"},
+            "reference": "x" * 300,
+        }
+        response = client.post("/api/v1/print", json=payload)
+        self.assertEqual(response.status_code, 413)
+        self.assertEqual(error_code(object_body(response)), "request_too_large")
+
+    def test_chunked_request_body_limit(self) -> None:
+        client = self.make_client(
+            config=make_config(
+                make_printer("shipping"),
+                queue=QueueConfig(max_request_bytes=200),
+            )
+        )
+        body = b'{"printer":"shipping","template":"shipping","data":{"name":"' + b"x" * 300 + b'"}}'
+        chunks = iter([body[:50], body[50:]])
+        response = client.post(
+            "/api/v1/print",
+            content=chunks,
+            headers={"content-type": "application/json"},
+        )
+        self.assertEqual(response.status_code, 413)
+        self.assertEqual(error_code(object_body(response)), "request_too_large")
+
+
+if __name__ == "__main__":
+    unittest.main()

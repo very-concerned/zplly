@@ -1,0 +1,31 @@
+[tools]
+python = "3.12"
+uv = "0.14"
+
+[tasks.setup]
+description = "Create the development virtual environment and install dependencies"
+run = "uv sync"
+
+[tasks.format]
+description = "Format Python sources with ruff"
+run = "uv run ruff format ."
+
+[tasks.format-check]
+description = "Check formatting without modifying files"
+run = "uv run ruff format --check ."
+
+[tasks.lint]
+description = "Lint Python sources with ruff"
+run = "uv run ruff check ."
+
+[tasks.typecheck]
+description = "Type-check with ty"
+run = "uv run ty check"
+
+[tasks.test]
+description = "Run the test suite"
+run = "uv run python -m unittest discover -s tests -t ."
+
+[tasks.check]
+description = "Run all required checks"
+depends = ["format-check", "lint", "typecheck", "test"]

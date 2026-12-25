@@ -1,0 +1,24 @@
+[server]
+host = "127.0.0.1"
+port = 8000
+
+[templates]
+directory = "templates"
+
+[queue]
+max_pending_total = 1000
+max_pending_per_printer = 100
+max_zpl_bytes = 131072
+max_request_bytes = 1048576
+retained_jobs = 10000
+retention_seconds = 3600
+
+[[printers]]
+id = "shipping"
+name = "Shipping label printer"
+backend = "usb"
+vendor_id = 0x0a5f
+product_id = 0x0084
+serial = "YOUR_PRINTER_SERIAL"
+poll_interval_seconds = 2.0
+write_timeout_seconds = 30.0

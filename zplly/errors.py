@@ -1,0 +1,91 @@
+"""Expected, user-facing error types."""
+
+from __future__ import annotations
+
+
+class ZpllyError(Exception):
+    """Base class for expected errors that can be reported without a traceback."""
+
+
+class ConfigError(ZpllyError):
+    """The configuration file is missing, unreadable, or invalid."""
+
+
+class TemplateError(ZpllyError):
+    """A template file or the templates directory is missing or invalid."""
+
+
+class RenderError(ZpllyError):
+    """Base class for errors while compiling or rendering a ZPL template."""
+
+
+class ZplSyntaxError(RenderError):
+    """The template's ZPL uses unsupported or malformed syntax."""
+
+
+class MissingFieldValueError(RenderError):
+    """A placeholder in the template has no value in the request data."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        super().__init__(f"missing value for placeholder '${{{name}}}'")
+
+
+class InvalidFieldValueError(RenderError):
+    """A request value cannot be rendered as ZPL field data."""
+
+    def __init__(self, name: str, reason: str) -> None:
+        self.name = name
+        self.reason = reason
+        super().__init__(f"invalid value for placeholder '${{{name}}}': {reason}")
+
+
+class RenderedTooLargeError(RenderError):
+    """The rendered ZPL exceeds the configured byte limit."""
+
+    def __init__(self, actual_bytes: int, max_bytes: int) -> None:
+        self.actual_bytes = actual_bytes
+        self.max_bytes = max_bytes
+        super().__init__(
+            f"rendered ZPL is {actual_bytes} bytes, exceeding the {max_bytes}-byte limit"
+        )
+
+
+class PrinterNotFoundError(ZpllyError):
+    """The requested printer ID is not configured."""
+
+    def __init__(self, printer_id: str) -> None:
+        self.printer_id = printer_id
+        super().__init__(f"unknown printer {printer_id!r}")
+
+
+class TemplateNotFoundError(ZpllyError):
+    """The requested template ID does not exist."""
+
+    def __init__(self, template_id: str) -> None:
+        self.template_id = template_id
+        super().__init__(f"unknown template {template_id!r}")
+
+
+class QueueFullError(ZpllyError):
+    """Accepting another job would exceed a configured queue limit."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+
+
+class JobNotFoundError(ZpllyError):
+    """The requested job ID does not exist or has been pruned."""
+
+    def __init__(self, job_id: str) -> None:
+        self.job_id = job_id
+        super().__init__(f"unknown job {job_id!r}")
+
+
+class JobNotCancellableError(ZpllyError):
+    """A job cannot be cancelled because it is no longer queued."""
+
+    def __init__(self, job_id: str, status: str) -> None:
+        self.job_id = job_id
+        self.status = status
+        super().__init__(f"job {job_id!r} cannot be cancelled in state {status!r}")
