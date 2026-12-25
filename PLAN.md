@@ -478,7 +478,8 @@ printer = "shipping"
 
 `--server`/`--printer` override the file, `--client-config PATH` selects
 another file, and template data comes from exactly one of `--data JSON`,
-`--data-file PATH` (or stdin with `-`), or repeated `--set KEY=VALUE` strings.
+`--data-file PATH` (or stdin with `-`), or repeated `-d KEY=VALUE` /
+`--data-item KEY=VALUE` (alias `--set`) strings.
 The command returns after the server accepts the job unless `--wait` is given;
 `--wait` exits non-zero unless the job reaches `completed`.
 

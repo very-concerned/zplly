@@ -211,16 +211,20 @@ zplly print --template shipping \
   --data '{"order_id": "ORD-1234", "customer_name": "Ada Lovelace"}'
 
 zplly print --template shipping --data-file order.json
-zplly print --template shipping --set order_id=ORD-1234 --set customer_name=Ada
+
+zplly print --template asset -d asset_id=123 -d asset_location=wherever
+zplly print --template shipping -d order_id=ORD-1234 -d customer_name=Ada
 ```
 
 Flags:
 
 - `--server URL` and `--printer ID` override the client config.
 - `--data JSON`, `--data-file PATH` (`-` reads stdin), or repeated
-  `--set KEY=VALUE` supply template data. `--set` values are strings; JSON
-  preserves strings, integers, finite numbers, and booleans. Do not mix the
-  three sources. With no data source, `{}` is sent.
+  `-d KEY=VALUE` / `--data-item KEY=VALUE` (alias: `--set KEY=VALUE`) supply
+  template data. `-d` values are always strings (so `asset_id=123` renders as
+  `123`, preserving leading zeros); JSON preserves strings, integers, finite
+  numbers, and booleans. Do not mix the three sources. With no data source,
+  `{}` is sent.
 - `--reference TEXT` sets the optional client reference.
 - `--wait` polls until the job finishes and exits non-zero unless it reaches
   `completed`; `--timeout SECONDS` controls the wait (default 30). Without

@@ -418,6 +418,36 @@ class CliTests(unittest.TestCase):
             [{"printer": "warehouse", "template": "shipping", "data": {"name": "Ada"}}],
         )
 
+    def test_print_short_data_items(self) -> None:
+        server = StubHttpServer({("POST", "/api/v1/print"): [(202, job_payload(status="queued"))]})
+        self.addCleanup(server.close)
+        config = self.write_client_config(server=server.base_url)
+
+        code, stdout, stderr = self.run_cli(
+            "print",
+            "--client-config",
+            str(config),
+            "--template",
+            "asset",
+            "-d",
+            "asset_id=123",
+            "-d",
+            "asset_location=wherever",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertIn("print job job-1 accepted", stdout)
+        self.assertEqual(
+            server.bodies,
+            [
+                {
+                    "printer": "shipping",
+                    "template": "asset",
+                    "data": {"asset_id": "123", "asset_location": "wherever"},
+                }
+            ],
+        )
+
     def test_print_cli_overrides_config(self) -> None:
         server = StubHttpServer({("POST", "/api/v1/print"): [(202, job_payload(status="queued"))]})
         self.addCleanup(server.close)
@@ -540,7 +570,8 @@ class CliTests(unittest.TestCase):
             (["--data", "{}", "--set", "name=Ada"], "cannot be combined"),
             (["--set", "noequals"], "expects KEY=VALUE"),
             (["--set", "=value"], "expects KEY=VALUE"),
-            (["--set", "a=1", "--set", "a=2"], "duplicate --set key"),
+            (["--set", "a=1", "--set", "a=2"], "duplicate data item key"),
+            (["-d", "a=1", "--data", "{}"], "cannot be combined"),
         ]
         for extra_args, expected in cases:
             with self.subTest(args=extra_args):

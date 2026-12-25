@@ -142,8 +142,10 @@ def _build_parser() -> argparse.ArgumentParser:
         help="JSON file with template values ('-' reads standard input)",
     )
     print_parser.add_argument(
+        "-d",
+        "--data-item",
         "--set",
-        dest="set_values",
+        dest="data_items",
         action="append",
         default=None,
         metavar="KEY=VALUE",
@@ -424,7 +426,7 @@ def _print_command(args: argparse.Namespace) -> int:
         print("error: --timeout must be greater than 0", file=sys.stderr)
         return 1
 
-    data = _parse_print_data(args.data, args.data_file, args.set_values or [])
+    data = _parse_print_data(args.data, args.data_file, args.data_items or [])
     if data is None:
         return 1
 
@@ -449,14 +451,14 @@ def _print_command(args: argparse.Namespace) -> int:
 def _parse_print_data(
     data_json: str | None,
     data_file: Path | None,
-    set_values: Sequence[str],
+    data_items: Sequence[str],
 ) -> dict[str, Scalar] | None:
     if data_json is not None and data_file is not None:
         print("error: use only one of --data or --data-file", file=sys.stderr)
         return None
-    if set_values and (data_json is not None or data_file is not None):
+    if data_items and (data_json is not None or data_file is not None):
         print(
-            "error: --set cannot be combined with --data or --data-file",
+            "error: -d/--data-item cannot be combined with --data or --data-file",
             file=sys.stderr,
         )
         return None
@@ -475,18 +477,21 @@ def _parse_print_data(
             )
             return None
         return _parse_data_json(text, str(data_file))
-    if set_values:
+    if data_items:
         result: dict[str, Scalar] = {}
-        for item in set_values:
+        for item in data_items:
             key, separator, value = item.partition("=")
             if not separator or not key:
                 print(
-                    f"error: --set expects KEY=VALUE, got {item!r}",
+                    f"error: -d/--data-item expects KEY=VALUE, got {item!r}",
                     file=sys.stderr,
                 )
                 return None
             if key in result:
-                print(f"error: duplicate --set key {key!r}", file=sys.stderr)
+                print(
+                    f"error: duplicate data item key {key!r}",
+                    file=sys.stderr,
+                )
                 return None
             result[key] = value
         return result
