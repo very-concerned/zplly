@@ -31,11 +31,13 @@ queue instead of network printers and on-disk job history.
   alignment) with explicit calibration and built-in test-print commands.
   Calibration applies the profile, runs `~JC`, and saves settings; maintenance
   commands are serialized with print jobs by the server.
+- CLI client (`zplly print`) for submitting jobs to a remote server, with
+  optional XDG client defaults for the server URL and printer.
 - Type-checked with `ty`, formatted/linted with `ruff`, developed with
   `mise`/`uv`.
-- A pure-Python project wheel with no native code of our own. Direct runtime
-  dependencies are FastAPI, Uvicorn, and Pydantic, which is also required by
-  FastAPI.
+- A pure-Python project wheel with no native code of our own. Dependencies are
+  split into `zplly[server]` (FastAPI, Pydantic, Uvicorn) and `zplly[client]`
+  (currently stdlib-only).
 
 ### Explicit non-goals for the first release
 
@@ -66,12 +68,16 @@ a separate backend, and a network backend is expected to arrive before it.
 The policy is **stdlib-first, not stdlib-only**: add a dependency when it
 removes meaningful complexity or risk, and keep the runtime set small.
 
-- Direct runtime dependencies are `fastapi`, `uvicorn`, and `pydantic` (declared
-  explicitly because the API layer imports it; FastAPI requires it too).
-  Starlette is a FastAPI dependency.
+- The base package has no mandatory third-party dependencies. The `server`
+  extra contains `fastapi`, `uvicorn`, and `pydantic` (declared explicitly
+  because the API layer imports it; FastAPI requires it too). Starlette is a
+  FastAPI dependency. The `client` extra is currently empty because the CLI
+  client uses only the standard library; it exists so client-only installs are
+  explicit and can gain dependencies later.
 - FastAPI and Pydantic come with a compiled `pydantic-core` dependency.
   Prebuilt wheels exist for Linux x86_64 and aarch64; that is the one
-  unavoidable binary dependency and is acceptable because of FastAPI.
+  unavoidable binary dependency when the server extra is installed. A
+  `zplly[client]` install currently has no third-party or binary dependencies.
 - Use plain `uvicorn`, not `uvicorn[standard]`, to avoid optional native
   acceleration packages such as `uvloop` and `httptools`.
 - `httpx2` (pure Python, dev-only) is used for FastAPI's `TestClient` so API
@@ -456,9 +462,25 @@ The media profile is optional for ordinary template printing (templates remain
 the layout source of truth) but is required by calibration and test-print. The
 CLI uses `argparse`; no extra CLI framework is added for it. Subcommands:
 `serve` (starts Uvicorn programmatically, single worker), `doctor`, `calibrate`
-and `test-print` (clients of the running server, using the configured host/port
-so the server can serialize them with print jobs), `validate-config`, and
-`version`.
+and `test-print` (clients of the running server, using the local config's
+host/port so the server can serialize them with print jobs), `print`,
+`validate-config`, and `version`.
+
+`zplly print` talks to any reachable server and reads optional defaults from
+`$XDG_CONFIG_HOME/zplly/config.toml` (falling back to
+`~/.config/zplly/config.toml`) when present:
+
+```toml
+[client]
+server = "http://zplly.local:8000"
+printer = "shipping"
+```
+
+`--server`/`--printer` override the file, `--client-config PATH` selects
+another file, and template data comes from exactly one of `--data JSON`,
+`--data-file PATH` (or stdin with `-`), or repeated `--set KEY=VALUE` strings.
+The command returns after the server accepts the job unless `--wait` is given;
+`--wait` exits non-zero unless the job reaches `completed`.
 
 ## 8. Security and privacy
 
@@ -491,10 +513,10 @@ so the server can serialize them with print jobs), `validate-config`, and
   pyupgrade rules). `mise run check` runs format check, lint, type check, and
   tests.
 - **Environment:** `.mise.toml` pins Python 3.12 and `uv` and defines the
-  tasks. `ruff`, `ty`, and `httpx2` are pinned dev dependencies in `uv.lock`;
-  `pyproject.toml` is the source of package metadata and tool configuration.
-  The Python package lives in the top-level `zplly/` directory (no `src/`
-  layout).
+  tasks; setup runs `uv sync --extra server --extra client`. `ruff`, `ty`, and
+  `httpx2` are pinned dev dependencies in `uv.lock`; `pyproject.toml` is the
+  source of package metadata and tool configuration. The Python package lives
+  in the top-level `zplly/` directory (no `src/` layout).
 - **Tests:** stdlib `unittest` (including `IsolatedAsyncioTestCase`) with
   `httpx2` as a dev-only dependency for FastAPI's `TestClient`.
 - **Fake hardware:** discovery is tested against temporary sysfs-shaped

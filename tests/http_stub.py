@@ -14,12 +14,29 @@ class StubHttpServer:
             key: deque(values) for key, values in responses.items()
         }
         self.requests: list[tuple[str, str]] = []
+        self.bodies: list[object] = []
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
             def _respond(self) -> None:
                 key = (self.command, self.path)
                 stub.requests.append(key)
+                content_length = self.headers.get("Content-Length")
+                body_bytes = b""
+                if content_length is not None:
+                    try:
+                        length = int(content_length)
+                    except ValueError:
+                        length = 0
+                    if length > 0:
+                        body_bytes = self.rfile.read(length)
+                parsed_body: object | None = None
+                if body_bytes:
+                    try:
+                        parsed_body = json.loads(body_bytes)
+                    except json.JSONDecodeError:
+                        parsed_body = body_bytes
+                stub.bodies.append(parsed_body)
                 queue = stub._responses.get(key)
                 if not queue:
                     status = 404

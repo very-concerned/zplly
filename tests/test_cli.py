@@ -3,6 +3,8 @@ from __future__ import annotations
 import contextlib
 import importlib.metadata
 import io
+import json
+import os
 import tempfile
 import textwrap
 import unittest
@@ -34,6 +36,21 @@ class CliTests(unittest.TestCase):
             except SystemExit as exc:
                 code = int(exc.code) if isinstance(exc.code, int) else 1
         return code, stdout.getvalue(), stderr.getvalue()
+
+    def write_client_config(
+        self,
+        *,
+        server: str,
+        printer: str | None = "shipping",
+        path: Path | None = None,
+    ) -> Path:
+        config = path or (self.directory / "client.toml")
+        config.parent.mkdir(parents=True, exist_ok=True)
+        lines = ["[client]", f'server = "{server}"']
+        if printer is not None:
+            lines.append(f'printer = "{printer}"')
+        config.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return config
 
     def write_maintenance_config(self, *, port: int, media: bool = True) -> Path:
         media_block = ""
@@ -192,7 +209,7 @@ class CliTests(unittest.TestCase):
             calls.append({"app": app, **kwargs})
 
         with (
-            mock.patch("zplly.cli.uvicorn.run", side_effect=fake_run),
+            mock.patch("uvicorn.run", side_effect=fake_run),
             mock.patch("zplly.cli.logging.basicConfig"),
         ):
             code, stdout, stderr = self.run_cli("serve", "--config", str(config))
@@ -342,6 +359,241 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(stdout, "")
         self.assertIn("unknown printer", stderr)
+
+    def test_print_uses_client_config_defaults(self) -> None:
+        server = StubHttpServer({("POST", "/api/v1/print"): [(202, job_payload(status="queued"))]})
+        self.addCleanup(server.close)
+        config = self.write_client_config(server=server.base_url, printer="shipping")
+        data = {"name": "Ada", "count": 2, "ok": True}
+
+        code, stdout, stderr = self.run_cli(
+            "print",
+            "--client-config",
+            str(config),
+            "--template",
+            "shipping",
+            "--data",
+            json.dumps(data),
+            "--reference",
+            "order-1",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertIn("print job job-1 accepted", stdout)
+        self.assertEqual(server.requests, [("POST", "/api/v1/print")])
+        self.assertEqual(
+            server.bodies,
+            [
+                {
+                    "printer": "shipping",
+                    "template": "shipping",
+                    "data": data,
+                    "reference": "order-1",
+                }
+            ],
+        )
+
+    def test_print_reads_xdg_config_automatically(self) -> None:
+        server = StubHttpServer({("POST", "/api/v1/print"): [(202, job_payload(status="queued"))]})
+        self.addCleanup(server.close)
+        xdg = self.directory / "xdg"
+        self.write_client_config(
+            server=server.base_url,
+            printer="warehouse",
+            path=xdg / "zplly" / "config.toml",
+        )
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(xdg)}, clear=False):
+            code, stdout, stderr = self.run_cli(
+                "print",
+                "--template",
+                "shipping",
+                "--set",
+                "name=Ada",
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertIn("print job job-1 accepted", stdout)
+        self.assertEqual(
+            server.bodies,
+            [{"printer": "warehouse", "template": "shipping", "data": {"name": "Ada"}}],
+        )
+
+    def test_print_cli_overrides_config(self) -> None:
+        server = StubHttpServer({("POST", "/api/v1/print"): [(202, job_payload(status="queued"))]})
+        self.addCleanup(server.close)
+        config = self.write_client_config(
+            server="http://127.0.0.1:1",
+            printer="wrong",
+        )
+        code, stdout, stderr = self.run_cli(
+            "print",
+            "--client-config",
+            str(config),
+            "--server",
+            server.base_url + "/",
+            "--printer",
+            "returns",
+            "--template",
+            "returns",
+            "--set",
+            "order_id=ORD-1",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertIn("accepted", stdout)
+        self.assertEqual(
+            server.bodies,
+            [
+                {
+                    "printer": "returns",
+                    "template": "returns",
+                    "data": {"order_id": "ORD-1"},
+                }
+            ],
+        )
+
+    def test_print_requires_server_and_printer(self) -> None:
+        empty_config = self.directory / "client.toml"
+        empty_config.write_text("", encoding="utf-8")
+        code, stdout, stderr = self.run_cli(
+            "print", "--client-config", str(empty_config), "--template", "shipping"
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("no server configured", stderr)
+        self.assertIn(str(empty_config), stderr)
+
+        server_only = self.write_client_config(server="http://127.0.0.1:8000", printer=None)
+        code, stdout, stderr = self.run_cli(
+            "print", "--client-config", str(server_only), "--template", "shipping"
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("no printer configured", stderr)
+
+    def test_print_set_and_data_file_sources(self) -> None:
+        server = StubHttpServer(
+            {
+                ("POST", "/api/v1/print"): [
+                    (202, job_payload(status="queued")),
+                    (202, job_payload(status="queued")),
+                ]
+            }
+        )
+        self.addCleanup(server.close)
+        config = self.write_client_config(server=server.base_url)
+        data_file = self.directory / "data.json"
+        data_file.write_text('{"name": "Ada", "count": 3, "ok": false}', encoding="utf-8")
+
+        code, _, stderr = self.run_cli(
+            "print",
+            "--client-config",
+            str(config),
+            "--template",
+            "shipping",
+            "--set",
+            "name=Ada",
+            "--set",
+            "note=a=b",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+
+        code, _, stderr = self.run_cli(
+            "print",
+            "--client-config",
+            str(config),
+            "--template",
+            "shipping",
+            "--data-file",
+            str(data_file),
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertEqual(
+            server.bodies,
+            [
+                {
+                    "printer": "shipping",
+                    "template": "shipping",
+                    "data": {"name": "Ada", "note": "a=b"},
+                },
+                {
+                    "printer": "shipping",
+                    "template": "shipping",
+                    "data": {"name": "Ada", "count": 3, "ok": False},
+                },
+            ],
+        )
+
+    def test_print_rejects_bad_or_conflicting_data_sources(self) -> None:
+        server = StubHttpServer({})
+        self.addCleanup(server.close)
+        config = self.write_client_config(server=server.base_url)
+
+        cases: list[tuple[list[str], str]] = [
+            (["--data", "{bad"], "invalid JSON in --data"),
+            (["--data", "[]"], "must contain a JSON object"),
+            (["--data", '{"name": null}'], "value for 'name' must be a string, number, or boolean"),
+            (["--data", '{"name": [1]}'], "value for 'name' must be a string, number, or boolean"),
+            (["--data", '{"name": NaN}'], "value for 'name' must be a finite number"),
+            (["--data", "{}", "--set", "name=Ada"], "cannot be combined"),
+            (["--set", "noequals"], "expects KEY=VALUE"),
+            (["--set", "=value"], "expects KEY=VALUE"),
+            (["--set", "a=1", "--set", "a=2"], "duplicate --set key"),
+        ]
+        for extra_args, expected in cases:
+            with self.subTest(args=extra_args):
+                code, stdout, stderr = self.run_cli(
+                    "print",
+                    "--client-config",
+                    str(config),
+                    "--template",
+                    "shipping",
+                    *extra_args,
+                )
+                self.assertEqual(code, 1)
+                self.assertEqual(stdout, "")
+                self.assertIn(expected, stderr)
+        self.assertEqual(server.requests, [])
+
+    def test_print_wait_polls_until_completed(self) -> None:
+        server = StubHttpServer(
+            {
+                ("POST", "/api/v1/print"): [(202, job_payload(status="queued"))],
+                ("GET", "/api/v1/jobs/job-1"): [(200, job_payload())],
+            }
+        )
+        self.addCleanup(server.close)
+        config = self.write_client_config(server=server.base_url)
+
+        code, stdout, stderr = self.run_cli(
+            "print",
+            "--client-config",
+            str(config),
+            "--template",
+            "shipping",
+            "--wait",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertIn("print job job-1 accepted", stdout)
+        self.assertIn("print job job-1 completed", stdout)
+        self.assertEqual(
+            server.requests,
+            [("POST", "/api/v1/print"), ("GET", "/api/v1/jobs/job-1")],
+        )
+
+    def test_print_invalid_client_config(self) -> None:
+        config = self.directory / "client.toml"
+        config.write_text("[client\n", encoding="utf-8")
+        code, stdout, stderr = self.run_cli(
+            "print", "--client-config", str(config), "--template", "shipping"
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("invalid TOML", stderr)
+        self.assertIn(str(config), stderr)
 
     def test_missing_command_exits_with_usage_error(self) -> None:
         code, stdout, stderr = self.run_cli()

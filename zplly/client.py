@@ -1,4 +1,8 @@
-"""Small stdlib HTTP client used by maintenance CLI commands."""
+"""Small stdlib HTTP client used by CLI client commands.
+
+This module intentionally has no third-party dependencies so the CLI can be
+installed with the ``client`` extra alone.
+"""
 
 from __future__ import annotations
 
@@ -6,10 +10,46 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
 
-from pydantic import BaseModel, ValidationError
+from zplly.jobs import BlockedReason, JobStatus
 
-from zplly.api.schemas import CalibrationResponse, JobResponse
+type Scalar = str | int | float | bool
+
+
+@dataclass(frozen=True, slots=True)
+class ErrorInfo:
+    code: str
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
+class JobInfo:
+    """Client-side representation of a server job response."""
+
+    id: str
+    status: JobStatus
+    printer: str
+    template: str
+    reference: str | None
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+    bytes_total: int
+    bytes_written: int | None
+    error: ErrorInfo | None
+    blocked_reason: BlockedReason | None
+
+
+@dataclass(frozen=True, slots=True)
+class CalibrationInfo:
+    """Client-side representation of a calibration response."""
+
+    printer: str
+    bytes_written: int
+    message: str
 
 
 class ServerClientError(Exception):
@@ -46,20 +86,55 @@ class ServerClient:
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
 
-    def calibrate(self, printer_id: str) -> CalibrationResponse:
+    def submit_print(
+        self,
+        *,
+        printer: str,
+        template: str,
+        data: Mapping[str, Scalar],
+        reference: str | None = None,
+    ) -> JobInfo:
+        payload: dict[str, object] = {
+            "printer": printer,
+            "template": template,
+            "data": dict(data),
+        }
+        if reference is not None:
+            payload["reference"] = reference
+        raw = self._request_json("POST", "/api/v1/print", json_body=payload)
+        return _parse_job(raw)
+
+    def calibrate(self, printer_id: str) -> CalibrationInfo:
         raw = self._request_json("POST", f"/api/v1/printers/{_quote_id(printer_id)}/calibrate")
-        return _validate(CalibrationResponse, raw, "calibration")
+        return _parse_calibration(raw)
 
-    def test_print(self, printer_id: str) -> JobResponse:
+    def test_print(self, printer_id: str) -> JobInfo:
         raw = self._request_json("POST", f"/api/v1/printers/{_quote_id(printer_id)}/test-print")
-        return _validate(JobResponse, raw, "test print job")
+        return _parse_job(raw)
 
-    def get_job(self, job_id: str) -> JobResponse:
+    def get_job(self, job_id: str) -> JobInfo:
         raw = self._request_json("GET", f"/api/v1/jobs/{_quote_id(job_id)}")
-        return _validate(JobResponse, raw, "job")
+        return _parse_job(raw)
 
-    def _request_json(self, method: str, path: str) -> object:
-        request = urllib.request.Request(self._base_url + path, method=method)
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: object | None = None,
+    ) -> object:
+        body: bytes | None = None
+        headers: dict[str, str] = {}
+        if json_body is not None:
+            body = json.dumps(json_body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+
+        request = urllib.request.Request(
+            self._base_url + path,
+            data=body,
+            headers=headers,
+            method=method,
+        )
         try:
             with urllib.request.urlopen(request, timeout=self._timeout) as response:
                 raw_body = response.read()
@@ -84,11 +159,139 @@ def _quote_id(value: str) -> str:
     return urllib.parse.quote(value, safe="")
 
 
-def _validate[ModelT: BaseModel](model: type[ModelT], raw: object, what: str) -> ModelT:
+def _parse_calibration(raw: object) -> CalibrationInfo:
+    obj = _require_object(raw, "calibration")
+    return CalibrationInfo(
+        printer=_require_str(obj, "printer", "calibration"),
+        bytes_written=_require_int(obj, "bytes_written", "calibration"),
+        message=_require_str(obj, "message", "calibration"),
+    )
+
+
+def _parse_job(raw: object) -> JobInfo:
+    obj = _require_object(raw, "job")
+    status_text = _require_str(obj, "status", "job")
     try:
-        return model.model_validate(raw)
-    except ValidationError as exc:
-        raise ServerResponseError(f"zplly server returned an invalid {what} response") from exc
+        status = JobStatus(status_text)
+    except ValueError as exc:
+        raise ServerResponseError("zplly server returned an invalid job response") from exc
+
+    blocked_reason: BlockedReason | None = None
+    raw_blocked = obj.get("blocked_reason")
+    if raw_blocked is not None:
+        if not isinstance(raw_blocked, str):
+            raise ServerResponseError("zplly server returned an invalid job response")
+        try:
+            blocked_reason = BlockedReason(raw_blocked)
+        except ValueError as exc:
+            raise ServerResponseError("zplly server returned an invalid job response") from exc
+
+    return JobInfo(
+        id=_require_str(obj, "id", "job"),
+        status=status,
+        printer=_require_str(obj, "printer", "job"),
+        template=_require_str(obj, "template", "job"),
+        reference=_optional_str(obj, "reference", "job"),
+        created_at=_require_datetime(obj, "created_at", "job"),
+        started_at=_optional_datetime(obj, "started_at", "job"),
+        finished_at=_optional_datetime(obj, "finished_at", "job"),
+        bytes_total=_require_int(obj, "bytes_total", "job"),
+        bytes_written=_optional_int(obj, "bytes_written", "job"),
+        error=_optional_error(obj.get("error")),
+        blocked_reason=blocked_reason,
+    )
+
+
+def _require_object(value: object, what: str) -> dict[str, object]:
+    if not isinstance(value, dict):
+        raise ServerResponseError(f"zplly server returned an invalid {what} response")
+    result: dict[str, object] = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            raise ServerResponseError(f"zplly server returned an invalid {what} response")
+        item_value: object = item
+        result[key] = item_value
+    return result
+
+
+def _require_str(obj: dict[str, object], key: str, what: str) -> str:
+    if key not in obj:
+        raise ServerResponseError(f"zplly server returned an invalid {what} response")
+    value = obj[key]
+    if not isinstance(value, str):
+        raise ServerResponseError(f"zplly server returned an invalid {what} response")
+    return value
+
+
+def _optional_str(obj: dict[str, object], key: str, what: str) -> str | None:
+    if key not in obj:
+        raise ServerResponseError(f"zplly server returned an invalid {what} response")
+    value = obj[key]
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ServerResponseError(f"zplly server returned an invalid {what} response")
+    return value
+
+
+def _require_int(obj: dict[str, object], key: str, what: str) -> int:
+    if key not in obj:
+        raise ServerResponseError(f"zplly server returned an invalid {what} response")
+    value = obj[key]
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ServerResponseError(f"zplly server returned an invalid {what} response")
+    return value
+
+
+def _optional_int(obj: dict[str, object], key: str, what: str) -> int | None:
+    if key not in obj:
+        raise ServerResponseError(f"zplly server returned an invalid {what} response")
+    value = obj[key]
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ServerResponseError(f"zplly server returned an invalid {what} response")
+    return value
+
+
+def _require_datetime(obj: dict[str, object], key: str, what: str) -> datetime:
+    value = _require_str(obj, key, what)
+    parsed = _parse_datetime(value)
+    if parsed is None:
+        raise ServerResponseError(f"zplly server returned an invalid {what} response")
+    return parsed
+
+
+def _optional_datetime(obj: dict[str, object], key: str, what: str) -> datetime | None:
+    value = _optional_str(obj, key, what)
+    if value is None:
+        return None
+    parsed = _parse_datetime(value)
+    if parsed is None:
+        raise ServerResponseError(f"zplly server returned an invalid {what} response")
+    return parsed
+
+
+def _parse_datetime(value: str) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed
+
+
+def _optional_error(value: object) -> ErrorInfo | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ServerResponseError("zplly server returned an invalid job response")
+    code = value.get("code")
+    message = value.get("message")
+    if not isinstance(code, str) or not isinstance(message, str):
+        raise ServerResponseError("zplly server returned an invalid job response")
+    return ErrorInfo(code=code, message=message)
 
 
 def _error_details(exc: urllib.error.HTTPError) -> tuple[str, str | None]:

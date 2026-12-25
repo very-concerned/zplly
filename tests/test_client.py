@@ -79,6 +79,51 @@ class ServerClientTests(unittest.TestCase):
             ],
         )
 
+    def test_submit_print_sends_json_body(self) -> None:
+        server = self.make_server(
+            {("POST", "/api/v1/print"): [(202, job_payload(status="queued"))]}
+        )
+        client = ServerClient(server.base_url, timeout=2.0)
+        job = client.submit_print(
+            printer="shipping",
+            template="shipping",
+            data={"name": "Ada", "count": 3, "ok": True},
+            reference="order-1",
+        )
+        self.assertEqual(job.id, "job-1")
+        self.assertEqual(job.status.value, "queued")
+        self.assertEqual(
+            server.bodies,
+            [
+                {
+                    "printer": "shipping",
+                    "template": "shipping",
+                    "data": {"name": "Ada", "count": 3, "ok": True},
+                    "reference": "order-1",
+                }
+            ],
+        )
+
+    def test_submit_print_omits_absent_reference(self) -> None:
+        server = self.make_server(
+            {("POST", "/api/v1/print"): [(202, job_payload(status="queued"))]}
+        )
+        client = ServerClient(server.base_url, timeout=2.0)
+        client.submit_print(printer="shipping", template="shipping", data={})
+        self.assertEqual(
+            server.bodies,
+            [{"printer": "shipping", "template": "shipping", "data": {}}],
+        )
+
+    def test_invalid_job_response(self) -> None:
+        server = self.make_server(
+            {("POST", "/api/v1/print"): [(202, {"id": "job-1", "status": "bogus"})]}
+        )
+        client = ServerClient(server.base_url, timeout=2.0)
+        with self.assertRaises(ServerResponseError) as caught:
+            client.submit_print(printer="shipping", template="shipping", data={})
+        self.assertIn("invalid job response", str(caught.exception))
+
     def test_ids_are_url_quoted(self) -> None:
         server = self.make_server(
             {("POST", "/api/v1/printers/a%2Fb/calibrate"): [(200, calibration_payload())]}

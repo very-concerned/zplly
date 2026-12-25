@@ -4,7 +4,7 @@ uv = "0.14"
 
 [tasks.setup]
 description = "Create the development virtual environment and install dependencies"
-run = "uv sync"
+run = "uv sync --extra server --extra client"
 
 [tasks.format]
 description = "Format Python sources with ruff"

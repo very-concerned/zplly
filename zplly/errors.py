@@ -111,6 +111,10 @@ class PrinterUnavailableError(ZpllyError):
         super().__init__(f"printer {printer_id!r} is unavailable: {reason}")
 
 
+class ClientConfigError(ZpllyError):
+    """The CLI client configuration file is missing, unreadable, or invalid."""
+
+
 class PrinterCommandFailedError(ZpllyError):
     """A maintenance command failed while talking to the printer."""
 

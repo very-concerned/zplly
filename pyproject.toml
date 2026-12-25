@@ -8,11 +8,18 @@ version = "0.1.0"
 description = "REST server for rendering ZPL templates and printing to local USB label printers"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = [
+dependencies = []
+
+[project.optional-dependencies]
+# Server dependencies for `zplly serve`.
+server = [
     "fastapi>=0.115",
     "pydantic>=2.10",
     "uvicorn>=0.34",
 ]
+# Client commands currently use only the standard library. The extra exists so
+# client-only installs are explicit and can gain client dependencies later.
+client = []
 
 [project.scripts]
 zplly = "zplly.cli:main"

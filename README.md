@@ -16,6 +16,22 @@ prints the result on a locally attached Zebra-compatible USB label printer.
 - REST API, interactive Swagger docs, and `zplly doctor` diagnostics.
 - API-key authentication is planned as the next phase; see [`PLAN.md`](./PLAN.md).
 
+## Installation
+
+The package is split into optional extras:
+
+```bash
+pip install 'zplly[server]'   # server + CLI (FastAPI, Pydantic, Uvicorn)
+pip install 'zplly[client]'   # client-only CLI; currently stdlib-only
+```
+
+The base package contains the shared code and the stdlib HTTP client. The
+`client` extra is currently empty, but exists so client-only installs are
+explicit and can gain dependencies later. Server-only dependencies are not
+installed for `zplly[client]`, so client commands such as `zplly print` work
+with no third-party packages. `zplly serve` reports a clear error if the
+`server` extra is missing.
+
 ## Development
 
 The dev environment is managed with [mise](https://mise.jdx.dev/) and
@@ -23,14 +39,12 @@ The dev environment is managed with [mise](https://mise.jdx.dev/) and
 
 ```bash
 mise install
-mise run setup
+mise run setup        # uv sync --extra server --extra client
 mise run check
 ```
 
 `mise run format`, `mise run lint`, `mise run typecheck`, and `mise run test`
-run individual steps. Runtime dependencies are only FastAPI, Uvicorn, and
-Pydantic (plus their transitive dependencies); `uv`/`mise` are not required on
-the deployment target.
+run individual steps. `uv`/`mise` are not required on the deployment target.
 
 ## Configuration
 
@@ -170,12 +184,147 @@ uv run zplly test-print --config zplly.toml --printer shipping
   serialized with print jobs. `test-print` accepts `--timeout SECONDS`
   (default 30) for waiting on completion; an offline printer leaves the job
   queued, and the CLI reports the timeout.
+
+## Printing from the CLI
+
+`zplly print` submits a job to any reachable zplly server. It does not read the
+server configuration file; connection defaults live in an optional XDG client
+config:
+
+```toml
+# $XDG_CONFIG_HOME/zplly/config.toml
+# (usually ~/.config/zplly/config.toml)
+[client]
+server = "http://zplly.local:8000"
+printer = "shipping"
+```
+
+This file is read automatically if present. `XDG_CONFIG_HOME` is respected;
+when it is unset or relative, `~/.config` is used. A missing default file is
+fine, and the file may set only one of the two fields. Use `--client-config
+PATH` to point at a different file (which must exist).
+
+With defaults configured:
+
+```bash
+zplly print --template shipping \
+  --data '{"order_id": "ORD-1234", "customer_name": "Ada Lovelace"}'
+
+zplly print --template shipping --data-file order.json
+zplly print --template shipping --set order_id=ORD-1234 --set customer_name=Ada
+```
+
+Flags:
+
+- `--server URL` and `--printer ID` override the client config.
+- `--data JSON`, `--data-file PATH` (`-` reads stdin), or repeated
+  `--set KEY=VALUE` supply template data. `--set` values are strings; JSON
+  preserves strings, integers, finite numbers, and booleans. Do not mix the
+  three sources. With no data source, `{}` is sent.
+- `--reference TEXT` sets the optional client reference.
+- `--wait` polls until the job finishes and exits non-zero unless it reaches
+  `completed`; `--timeout SECONDS` controls the wait (default 30). Without
+  `--wait`, the command returns as soon as the server accepts the job and
+  prints its ID and status (including a blocked reason if the printer is
+  offline).
+- `--client-config PATH` selects a specific client config file.
+
+`calibrate` and `test-print` still use the local server config (`--config
+zplly.toml`) so they can validate the local media profile.
 - Interactive API docs: <http://127.0.0.1:8000/docs> (and
   `/openapi.json`). Swagger UI loads its own static assets from a CDN; that is
   the only external request, made by the browser. The service itself makes no
   outbound requests and has no preview/external-service integration.
 
-### systemd example (Debian/Raspberry Pi OS)
+### Deploying as a systemd service
+
+This example targets Debian/Raspberry Pi OS or Arch Linux with Python 3.12+,
+using a dedicated `zplly` system user and a root-owned virtual environment
+under `/opt/zplly`. Neither `uv` nor `mise` is required on the target.
+
+Raspberry Pi OS Bookworm ships Python 3.11; install Python 3.12 (or newer)
+first and adjust `python3.12` below if needed.
+
+#### 1. Build and copy the wheel
+
+On the development machine:
+
+```bash
+uv build
+# produces dist/zplly-<version>-py3-none-any.whl
+scp dist/zplly-*.whl target:/tmp/
+```
+
+The wheel is pure Python; it contains no platform-specific code. The
+`[server]` extra installs FastAPI, Pydantic, and Uvicorn.
+
+#### 2. Create the service user and virtual environment
+
+On the target:
+
+```bash
+# Service account; no login shell. Add it to the "lp" group for /dev/usb/lp*.
+sudo useradd --system --home-dir /opt/zplly --shell /usr/sbin/nologin --user-group zplly
+sudo usermod -a -G lp zplly
+
+sudo install -d -o root -g root -m 0755 /opt/zplly
+sudo python3.12 -m venv /opt/zplly/.venv
+sudo /opt/zplly/.venv/bin/pip install --upgrade pip
+sudo /opt/zplly/.venv/bin/pip install '/tmp/zplly-0.1.0-py3-none-any.whl[server]'
+```
+
+Use the actual wheel version in place of `0.1.0`. The single quotes matter:
+the `[server]` extra is part of the package specifier, not a shell glob. If the
+package is published to an index, `pip install 'zplly[server]'` is equivalent.
+
+To install from a source checkout instead of a wheel, copy the project
+(including `pyproject.toml`) to `/opt/zplly/src` and run:
+
+```bash
+sudo /opt/zplly/.venv/bin/pip install '/opt/zplly/src[server]'
+```
+
+The wheel route is preferred on a Raspberry Pi because it avoids installing a
+build backend on the target.
+
+Verify the installation:
+
+```bash
+/opt/zplly/.venv/bin/zplly version
+```
+
+#### 3. Install config and templates
+
+The example config resolves `templates.directory` relative to the config file,
+so `/etc/zplly/templates` is the natural location:
+
+```bash
+sudo install -d -o root -g root -m 0755 /etc/zplly /etc/zplly/templates
+sudo install -o root -g root -m 0644 zplly.toml /etc/zplly/zplly.toml
+sudo install -o root -g root -m 0644 templates/*.toml /etc/zplly/templates/
+```
+
+Edit `/etc/zplly/zplly.toml` for the target printer (VID/PID/serial, media
+profile, etc.). The service only needs read access; keep the files root-owned.
+Changing templates requires a service restart because templates are loaded at
+startup.
+
+Validate the configuration and hardware access as the service user before
+starting the daemon:
+
+```bash
+sudo -u zplly /opt/zplly/.venv/bin/zplly validate-config --config /etc/zplly/zplly.toml
+sudo -u zplly /opt/zplly/.venv/bin/zplly doctor --config /etc/zplly/zplly.toml
+```
+
+`doctor` exits non-zero if any configured printer is offline or not accessible.
+If `/dev/usb/lp*` is not writable by the `lp` group on your system, add an
+appropriate udev rule for the printer (see "Finding USB identity and
+permissions" above).
+
+#### 4. Install and start the systemd unit
+
+Create `/etc/systemd/system/zplly.service`:
 
 ```ini
 [Unit]
@@ -183,19 +332,84 @@ Description=zplly ZPL print server
 After=local-fs.target
 
 [Service]
+Type=simple
 User=zplly
 Group=lp
 WorkingDirectory=/opt/zplly
 ExecStart=/opt/zplly/.venv/bin/zplly serve --config /etc/zplly/zplly.toml
 Restart=on-failure
+RestartSec=2
+Environment=PYTHONUNBUFFERED=1
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=zplly
+
+# Allow an in-flight USB write to finish during graceful shutdown. Keep this
+# larger than write_timeout_seconds in the config (default 30).
+TimeoutStopSec=45
+
+# Baseline hardening. NoNewPrivileges/ProtectSystem/ProtectHome do not block
+# access to /dev/usb/lp* device nodes.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-Install the package into a venv on the target (no `uv`/`mise` required there),
-copy the config/templates, and create a dedicated user that is a member of
-`lp`.
+Do not enable `PrivateDevices=true`: it would hide the USB printer device nodes.
+The server runs as one process; do not add multiple workers or start a second
+instance against the same printer.
+
+Enable and start it:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now zplly
+systemctl status zplly
+journalctl -u zplly -f
+```
+
+Verify the API:
+
+```bash
+curl http://127.0.0.1:8000/healthz
+curl http://127.0.0.1:8000/api/v1/printers
+```
+
+With the service running, calibrate and test-print through the CLI (the CLI
+uses the host/port in the config to reach the local server):
+
+```bash
+sudo -u zplly /opt/zplly/.venv/bin/zplly calibrate \
+  --config /etc/zplly/zplly.toml --printer shipping
+# Wait for calibration to finish feeding labels, then:
+sudo -u zplly /opt/zplly/.venv/bin/zplly test-print \
+  --config /etc/zplly/zplly.toml --printer shipping
+```
+
+To expose the API to other machines, use a reverse proxy or a firewall as
+appropriate; the server has no authentication yet (see "Security and current
+scope"). A remote client can use the CLI with the XDG client config described
+in "Printing from the CLI".
+
+#### 5. Updating
+
+Build and copy a new wheel, then install it into the existing venv and restart:
+
+```bash
+sudo /opt/zplly/.venv/bin/pip install --upgrade '/tmp/zplly-<new-version>-py3-none-any.whl[server]'
+sudo systemctl restart zplly
+```
+
+A restart drops queued in-memory jobs. Check that the queue is empty (or accept
+the loss) before restarting, and update any changed templates in
+`/etc/zplly/templates` before the restart.
 
 ## REST API
 
@@ -289,7 +503,8 @@ history.
 - The server binds to `127.0.0.1` by default and has **no authentication yet**.
   Do not expose it publicly until API keys are implemented. Calibration and
   test-print endpoints perform physical actions and will require an admin
-  scope once API keys exist.
+  scope once API keys exist. The client config currently holds only a server
+  URL and printer ID; secrets will be handled separately when auth is added.
 - Request bodies, rendered ZPL, queue sizes, and retained job counts are
   bounded. Labels and job data are not written to logs.
 - Template/printer CRUD, web UI, preview, network printers, and API keys are

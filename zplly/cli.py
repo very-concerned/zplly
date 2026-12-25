@@ -4,21 +4,29 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
+import math
 import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
 
-import uvicorn
-
 from zplly import __version__
-from zplly.api.app import create_app
-from zplly.client import ServerClient, ServerClientError
+from zplly.client import JobInfo, Scalar, ServerClient, ServerClientError
+from zplly.client_config import (
+    default_client_config_path,
+    load_client_config,
+    normalize_server_url,
+)
 from zplly.config import Config, PrinterConfig, load_config
-from zplly.errors import ConfigError, MediaProfileMissingError, TemplateError
+from zplly.errors import (
+    ClientConfigError,
+    ConfigError,
+    MediaProfileMissingError,
+    TemplateError,
+)
 from zplly.jobs import JobStatus
-from zplly.manager import PrintManager
 from zplly.printers.base import DeviceProbe, PrinterStatus
 from zplly.printers.usb import UsbBackend
 from zplly.templates import Template, load_templates
@@ -43,6 +51,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _calibrate_command(args.config, args.printer)
     if args.command == "test-print":
         return _test_print_command(args.config, args.printer, args.timeout)
+    if args.command == "print":
+        return _print_command(args)
     if args.command == "serve":
         return _serve(args.config)
 
@@ -93,6 +103,67 @@ def _build_parser() -> argparse.ArgumentParser:
         type=float,
         default=30.0,
         help="seconds to wait for the test job to finish (default: 30)",
+    )
+
+    print_parser = subparsers.add_parser(
+        "print",
+        help="submit a print job to a zplly server",
+    )
+    print_parser.add_argument(
+        "--client-config",
+        type=Path,
+        default=None,
+        help=("client config file (default: $XDG_CONFIG_HOME/zplly/config.toml if present)"),
+    )
+    print_parser.add_argument(
+        "--server",
+        default=None,
+        help="zplly server URL (overrides client config)",
+    )
+    print_parser.add_argument(
+        "--printer",
+        default=None,
+        help="printer ID (overrides client config)",
+    )
+    print_parser.add_argument(
+        "--template",
+        required=True,
+        help="template ID",
+    )
+    print_parser.add_argument(
+        "--data",
+        default=None,
+        help="JSON object with template values",
+    )
+    print_parser.add_argument(
+        "--data-file",
+        type=Path,
+        default=None,
+        help="JSON file with template values ('-' reads standard input)",
+    )
+    print_parser.add_argument(
+        "--set",
+        dest="set_values",
+        action="append",
+        default=None,
+        metavar="KEY=VALUE",
+        help="string template value (repeatable; cannot be combined with --data/--data-file)",
+    )
+    print_parser.add_argument(
+        "--reference",
+        default=None,
+        help="optional client reference stored with the job",
+    )
+    print_parser.add_argument(
+        "--wait",
+        action="store_true",
+        help="wait for the job to finish (exit non-zero unless completed)",
+    )
+    print_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=30.0,
+        help="seconds to wait with --wait (default: 30)",
     )
 
     return parser
@@ -268,23 +339,38 @@ def _test_print_command(config_path: Path, printer_id: str, timeout: float) -> i
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    print(f"test print job {job.id} accepted (status: {job.status.value})")
+    print(_accepted_message("test print job", job))
+    return _wait_for_job(client, job, timeout=timeout, description="test print job")
+
+
+def _accepted_message(description: str, job: JobInfo) -> str:
+    blocked = "" if job.blocked_reason is None else f", blocked: {job.blocked_reason.value}"
+    return f"{description} {job.id} accepted (status: {job.status.value}{blocked})"
+
+
+def _wait_for_job(
+    client: ServerClient,
+    job: JobInfo,
+    *,
+    timeout: float,
+    description: str,
+) -> int:
     deadline = time.monotonic() + timeout
     while True:
         if job.status.is_terminal:
             if job.status is JobStatus.COMPLETED:
-                print(f"test print job {job.id} completed")
+                print(f"{description} {job.id} completed")
                 return 0
             detail = "" if job.error is None else f": {job.error.code}: {job.error.message}"
             print(
-                f"error: test print job {job.id} ended with status {job.status.value}{detail}",
+                f"error: {description} {job.id} ended with status {job.status.value}{detail}",
                 file=sys.stderr,
             )
             return 1
         if time.monotonic() >= deadline:
             reason = "" if job.blocked_reason is None else f" (blocked: {job.blocked_reason.value})"
             print(
-                f"error: test print job {job.id} is still {job.status.value}{reason} "
+                f"error: {description} {job.id} is still {job.status.value}{reason} "
                 f"after {timeout:g}s; is the printer online?",
                 file=sys.stderr,
             )
@@ -295,6 +381,151 @@ def _test_print_command(config_path: Path, printer_id: str, timeout: float) -> i
         except ServerClientError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
+
+
+def _print_command(args: argparse.Namespace) -> int:
+    try:
+        client_config = load_client_config(args.client_config)
+    except ClientConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    server_url: str | None = args.server
+    if server_url is not None:
+        try:
+            server_url = normalize_server_url(server_url)
+        except ValueError as exc:
+            print(f"error: --server: {exc}", file=sys.stderr)
+            return 1
+    elif client_config.server is not None:
+        server_url = client_config.server
+
+    config_hint = client_config.source_path or default_client_config_path()
+    if server_url is None:
+        print(
+            f"error: no server configured; pass --server or set [client] server in {config_hint}",
+            file=sys.stderr,
+        )
+        return 1
+
+    printer: str | None = args.printer if args.printer is not None else client_config.printer
+    if printer is None:
+        print(
+            "error: no printer configured; pass --printer or set [client] printer "
+            f"in {config_hint}",
+            file=sys.stderr,
+        )
+        return 1
+    if not printer:
+        print("error: --printer must not be empty", file=sys.stderr)
+        return 1
+
+    if args.timeout <= 0:
+        print("error: --timeout must be greater than 0", file=sys.stderr)
+        return 1
+
+    data = _parse_print_data(args.data, args.data_file, args.set_values or [])
+    if data is None:
+        return 1
+
+    client = ServerClient(server_url)
+    try:
+        job = client.submit_print(
+            printer=printer,
+            template=args.template,
+            data=data,
+            reference=args.reference,
+        )
+    except ServerClientError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    print(_accepted_message("print job", job))
+    if not args.wait:
+        return 0
+    return _wait_for_job(client, job, timeout=args.timeout, description="print job")
+
+
+def _parse_print_data(
+    data_json: str | None,
+    data_file: Path | None,
+    set_values: Sequence[str],
+) -> dict[str, Scalar] | None:
+    if data_json is not None and data_file is not None:
+        print("error: use only one of --data or --data-file", file=sys.stderr)
+        return None
+    if set_values and (data_json is not None or data_file is not None):
+        print(
+            "error: --set cannot be combined with --data or --data-file",
+            file=sys.stderr,
+        )
+        return None
+
+    if data_json is not None:
+        return _parse_data_json(data_json, "--data")
+    if data_file is not None:
+        try:
+            text = (
+                sys.stdin.read() if str(data_file) == "-" else data_file.read_text(encoding="utf-8")
+            )
+        except OSError as exc:
+            print(
+                f"error: cannot read {data_file}: {exc.strerror or exc}",
+                file=sys.stderr,
+            )
+            return None
+        return _parse_data_json(text, str(data_file))
+    if set_values:
+        result: dict[str, Scalar] = {}
+        for item in set_values:
+            key, separator, value = item.partition("=")
+            if not separator or not key:
+                print(
+                    f"error: --set expects KEY=VALUE, got {item!r}",
+                    file=sys.stderr,
+                )
+                return None
+            if key in result:
+                print(f"error: duplicate --set key {key!r}", file=sys.stderr)
+                return None
+            result[key] = value
+        return result
+    return {}
+
+
+def _parse_data_json(text: str, source: str) -> dict[str, Scalar] | None:
+    try:
+        parsed: object = json.loads(text)
+    except json.JSONDecodeError as exc:
+        print(f"error: invalid JSON in {source}: {exc.msg}", file=sys.stderr)
+        return None
+    if not isinstance(parsed, dict):
+        print(f"error: {source} must contain a JSON object", file=sys.stderr)
+        return None
+
+    result: dict[str, Scalar] = {}
+    for key, value in parsed.items():
+        if not isinstance(key, str):
+            print(f"error: {source} keys must be strings", file=sys.stderr)
+            return None
+        item: object = value
+        if isinstance(item, str | bool | int):
+            result[key] = item
+        elif isinstance(item, float):
+            if not math.isfinite(item):
+                print(
+                    f"error: {source} value for {key!r} must be a finite number",
+                    file=sys.stderr,
+                )
+                return None
+            result[key] = item
+        else:
+            print(
+                f"error: {source} value for {key!r} must be a string, number, or boolean",
+                file=sys.stderr,
+            )
+            return None
+    return result
 
 
 async def _probe_printers(
@@ -312,6 +543,19 @@ def _serve(config_path: Path) -> int:
     if loaded is None:
         return 1
     config, templates = loaded
+
+    try:
+        import uvicorn
+
+        from zplly.api.app import create_app
+        from zplly.manager import PrintManager
+    except ModuleNotFoundError as exc:
+        print(
+            f"error: server dependencies are missing ({exc.name}); "
+            "install with `pip install 'zplly[server]'`",
+            file=sys.stderr,
+        )
+        return 1
 
     logging.basicConfig(
         level=logging.INFO,
