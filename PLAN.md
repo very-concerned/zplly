@@ -546,10 +546,15 @@ The command returns after the server accepts the job unless `--wait` is given;
   simulate offline devices, successful writes, zero-byte failures, partial
   writes, timeouts, and hot-plug. A real file in a temp directory can back an
   integration test of the open/write path.
-- **CI:** GitHub Actions runs the required checks on Python 3.12 and 3.13,
-  builds and uploads distributions, verifies client-only installation, and
-  runs the test suite under emulated Linux arm64 (QEMU) as an architecture
-  check. No hosted arm64 runner or repository-plan assumption is required.
+- **CI and releases:** GitHub Actions runs the required checks on Python 3.12
+  and 3.13, builds and uploads distributions, verifies client-only
+  installation, and runs the test suite under emulated Linux arm64 (QEMU) as
+  an architecture check. No hosted arm64 runner or repository-plan assumption
+  is required. A tag-triggered release workflow verifies the tag/version and
+  main ancestry, attests the build, publishes to PyPI via Trusted Publishing,
+  creates a GitHub Release, and pushes a multi-arch GHCR image with
+  SBOM/provenance. Branch/tag rulesets and protected environments are
+  documented in `RELEASING.md`.
 - **Coverage focus:** renderer escaping (caret, tilde, underscore, backslash,
   UTF-8, control/newline rejection, missing values, invalid types, placeholders
   outside fields),
@@ -574,12 +579,14 @@ The command returns after the server accepts the job unless `--wait` is given;
 3. **Real USB backend** — sysfs discovery, matching/ambiguity handling,
    non-blocking `/dev/usb/lp*` writer with timeouts and partial-write handling,
    `zplly doctor`, Arch/Debian/Raspberry Pi docs, and real-printer validation.
-4. **API keys and operational hardening** — bearer API keys with hashed
-   storage, scopes, and `zplly apikey` management (implemented), deployment
-   documentation, and CI (implemented: x86_64 checks on Python 3.12/3.13,
-   wheel/sdist build with client-only install verification, emulated arm64
-   tests, artifact upload). Release/tag publishing and smoke testing on actual
-   Raspberry Pi hardware remain future work.
+4. **API keys, CI, and releases** — bearer API keys with hashed storage,
+   scopes, and `zplly apikey` management; deployment documentation; CI
+   (x86_64 checks on Python 3.12/3.13, wheel/sdist build with client-only
+   install verification, emulated arm64 tests, artifact upload); and
+   tag-driven releases (GitHub Release with checksums/attestations, PyPI
+   trusted publishing, multi-arch GHCR image with SBOM/provenance, Dockerfile,
+   and `RELEASING.md`). Smoke testing on actual Raspberry Pi hardware remains
+   future work. Native `.deb`/`.rpm` packages are intentionally deferred.
 5. **Later** — template/printer CRUD, management UI, an explicitly opt-in
    preview integration, network (TCP 9100) backend, reprint/history features if
    they are still wanted. These are deliberately outside the initial server.

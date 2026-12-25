@@ -32,6 +32,22 @@ installed for `zplly[client]`, so client commands such as `zplly print` work
 with no third-party packages. `zplly serve` reports a clear error if the
 `server` extra is missing.
 
+## Releases and container image
+
+Releases are built and published from GitHub Actions on `v*` tags: wheel/sdist
+on GitHub Releases and PyPI, plus a multi-arch `linux/amd64`/`linux/arm64`
+image at `ghcr.io/very-concerned/zplly` with SBOM and provenance. See
+[`RELEASING.md`](./RELEASING.md) for the release process, verification
+commands, repository ruleset/environment setup, and container usage.
+
+The container runs `zplly serve` as an unprivileged user, with config mounted at
+`/etc/zplly`. Set `[server] host = "0.0.0.0"` in the mounted config so it
+listens inside the container, and publish the port only on host loopback unless
+fronted by a reverse proxy. It needs host `usblp` and USB device passthrough
+(for example `--device /dev/usb/lp0` plus the device's group ID); for the most
+reliable USB hot-plug recovery, a host systemd install is still the recommended
+setup.
+
 ## Development
 
 The dev environment is managed with [mise](https://mise.jdx.dev/) and
