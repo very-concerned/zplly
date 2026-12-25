@@ -46,6 +46,13 @@ mise run check
 `mise run format`, `mise run lint`, `mise run typecheck`, and `mise run test`
 run individual steps. `uv`/`mise` are not required on the deployment target.
 
+GitHub Actions (`.github/workflows/ci.yml`) runs format, lint, type checks, and
+tests on Python 3.12 and 3.13 (x86_64), builds the wheel and sdist, verifies a
+client-only wheel install with the expected extras metadata, and runs the test
+suite on emulated Linux arm64 (via QEMU) to check arm64 dependency wheels and
+packaging. The built distributions are uploaded as workflow artifacts. Actual
+Raspberry Pi hardware validation is still a manual deployment step.
+
 ## Configuration
 
 Copy or adapt [`zplly.toml`](./zplly.toml). Relative paths resolve relative to

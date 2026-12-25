@@ -546,6 +546,10 @@ The command returns after the server accepts the job unless `--wait` is given;
   simulate offline devices, successful writes, zero-byte failures, partial
   writes, timeouts, and hot-plug. A real file in a temp directory can back an
   integration test of the open/write path.
+- **CI:** GitHub Actions runs the required checks on Python 3.12 and 3.13,
+  builds and uploads distributions, verifies client-only installation, and
+  runs the test suite under emulated Linux arm64 (QEMU) as an architecture
+  check. No hosted arm64 runner or repository-plan assumption is required.
 - **Coverage focus:** renderer escaping (caret, tilde, underscore, backslash,
   UTF-8, control/newline rejection, missing values, invalid types, placeholders
   outside fields),
@@ -571,9 +575,11 @@ The command returns after the server accepts the job unless `--wait` is given;
    non-blocking `/dev/usb/lp*` writer with timeouts and partial-write handling,
    `zplly doctor`, Arch/Debian/Raspberry Pi docs, and real-printer validation.
 4. **API keys and operational hardening** — bearer API keys with hashed
-   storage, scopes, and `zplly apikey` management (implemented), plus
-   deployment documentation; CI and packaging checks for x86_64 and aarch64
-   remain.
+   storage, scopes, and `zplly apikey` management (implemented), deployment
+   documentation, and CI (implemented: x86_64 checks on Python 3.12/3.13,
+   wheel/sdist build with client-only install verification, emulated arm64
+   tests, artifact upload). Release/tag publishing and smoke testing on actual
+   Raspberry Pi hardware remain future work.
 5. **Later** — template/printer CRUD, management UI, an explicitly opt-in
    preview integration, network (TCP 9100) backend, reprint/history features if
    they are still wanted. These are deliberately outside the initial server.

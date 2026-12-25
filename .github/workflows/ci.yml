@@ -1,0 +1,126 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (Python ${{ matrix.python-version }}, x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+          cache-python: true
+
+      - name: Install Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: uv sync --locked --python ${{ matrix.python-version }} --extra server --extra client
+
+      - name: Format check
+        run: uv run --no-sync ruff format --check .
+
+      - name: Lint
+        run: uv run --no-sync ruff check .
+
+      - name: Type check
+        run: uv run --no-sync ty check
+
+      - name: Tests
+        run: uv run --no-sync python -m unittest discover -s tests -t .
+
+  build:
+    name: Build distributions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+          cache-python: true
+
+      - name: Install Python 3.12
+        run: uv python install 3.12
+
+      - name: Build wheel and sdist
+        run: uv build
+
+      - name: Verify client-only install and extras metadata
+        run: |
+          uv venv --python 3.12 --seed /tmp/zplly-client
+          /tmp/zplly-client/bin/pip install --no-deps dist/zplly-*.whl
+          /tmp/zplly-client/bin/python - <<'PY'
+          import importlib.util
+          import zipfile
+          from pathlib import Path
+
+          import zplly.cli
+
+          assert importlib.util.find_spec("fastapi") is None
+          assert importlib.util.find_spec("pydantic") is None
+
+          wheel = next(Path("dist").glob("*.whl"))
+          with zipfile.ZipFile(wheel) as archive:
+              metadata = archive.read(
+                  next(name for name in archive.namelist() if name.endswith("METADATA"))
+              ).decode()
+          assert "Provides-Extra: client" in metadata
+          assert "Provides-Extra: server" in metadata
+          assert "Requires-Dist: fastapi" in metadata
+          assert "extra == 'server'" in metadata
+          PY
+          /tmp/zplly-client/bin/zplly version
+          /tmp/zplly-client/bin/zplly print --help >/dev/null
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: distributions
+          path: dist/*
+          if-no-files-found: error
+
+  arm64:
+    name: Test (Python 3.12, arm64 emulated)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: docker/setup-qemu-action@v4.4.0
+
+      - name: Test arm64 install and test suite
+        run: |
+          docker run --rm --platform linux/arm64 \
+            -v "$PWD:/src" -w /src \
+            -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
+            python:3.12-slim \
+            sh -euxc '
+              python -m venv /tmp/venv
+              /tmp/venv/bin/pip install --upgrade pip
+              /tmp/venv/bin/pip install ".[server]" httpx2
+              /tmp/venv/bin/python -c "import platform; assert platform.machine() == \"aarch64\", platform.machine()"
+              /tmp/venv/bin/python -m unittest discover -s tests -t .
+            '
