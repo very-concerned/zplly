@@ -115,6 +115,25 @@ class ClientConfigError(ZpllyError):
     """The CLI client configuration file is missing, unreadable, or invalid."""
 
 
+class AuthConfigError(ZpllyError):
+    """The API-key file is missing, unreadable, or invalid."""
+
+
+class AuthenticationError(ZpllyError):
+    """An API request is missing a valid bearer API key."""
+
+    def __init__(self) -> None:
+        super().__init__("missing or invalid API key")
+
+
+class PermissionDeniedError(ZpllyError):
+    """An authenticated API key does not have the required scope."""
+
+    def __init__(self, required_scope: str) -> None:
+        self.required_scope = required_scope
+        super().__init__(f"API key lacks required scope {required_scope!r}")
+
+
 class PrinterCommandFailedError(ZpllyError):
     """A maintenance command failed while talking to the printer."""
 

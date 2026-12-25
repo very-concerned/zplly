@@ -5,6 +5,7 @@ import importlib.metadata
 import io
 import json
 import os
+import stat
 import tempfile
 import textwrap
 import unittest
@@ -17,6 +18,7 @@ from tests.http_stub import StubHttpServer
 from tests.test_client import calibration_payload, job_payload
 from tests.test_usb import UsbFixture
 from zplly import __version__
+from zplly.auth import Scope, hash_api_key, load_key_records
 from zplly.cli import _run_doctor, main
 from zplly.printers.usb import UsbBackend
 
@@ -26,6 +28,9 @@ class CliTests(unittest.TestCase):
         self._temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self._temp_dir.cleanup)
         self.directory = Path(self._temp_dir.name)
+        env_patch = mock.patch.dict(os.environ, {"ZPLLY_API_KEY": ""})
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
 
     def run_cli(self, *args: str) -> tuple[int, str, str]:
         stdout = io.StringIO()
@@ -42,6 +47,7 @@ class CliTests(unittest.TestCase):
         *,
         server: str,
         printer: str | None = "shipping",
+        api_key: str | None = None,
         path: Path | None = None,
     ) -> Path:
         config = path or (self.directory / "client.toml")
@@ -49,6 +55,8 @@ class CliTests(unittest.TestCase):
         lines = ["[client]", f'server = "{server}"']
         if printer is not None:
             lines.append(f'printer = "{printer}"')
+        if api_key is not None:
+            lines.append(f'api_key = "{api_key}"')
         config.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return config
 
@@ -126,6 +134,7 @@ class CliTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
+        (self.directory / "api_keys.toml").write_text("# empty test key file\n", encoding="utf-8")
         return config
 
     def test_version(self) -> None:
@@ -277,6 +286,16 @@ class CliTests(unittest.TestCase):
         self.assertEqual(stdout, "")
         self.assertIn("no [printers.media] profile", stderr)
 
+    def test_serve_missing_api_keys_file_is_a_clear_error(self) -> None:
+        config = self.write_valid_project()
+        (self.directory / "api_keys.toml").unlink()
+        with mock.patch("zplly.cli.logging.basicConfig"):
+            code, stdout, stderr = self.run_cli("serve", "--config", str(config))
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("API keys file does not exist", stderr)
+        self.assertIn("apikey create", stderr)
+
     def test_test_print_calls_server_and_waits_for_completion(self) -> None:
         server = StubHttpServer(
             {
@@ -417,6 +436,206 @@ class CliTests(unittest.TestCase):
             server.bodies,
             [{"printer": "warehouse", "template": "shipping", "data": {"name": "Ada"}}],
         )
+
+    def test_print_sends_api_key_from_config(self) -> None:
+        server = StubHttpServer({("POST", "/api/v1/print"): [(202, job_payload(status="queued"))]})
+        self.addCleanup(server.close)
+        config = self.write_client_config(
+            server=server.base_url,
+            api_key="zplly_config_key",
+        )
+        code, stdout, stderr = self.run_cli(
+            "print",
+            "--client-config",
+            str(config),
+            "--template",
+            "shipping",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertIn("accepted", stdout)
+        self.assertEqual(server.authorization, ["Bearer zplly_config_key"])
+
+    def test_print_api_key_precedence(self) -> None:
+        server = StubHttpServer(
+            {
+                ("POST", "/api/v1/print"): [
+                    (202, job_payload(status="queued")),
+                    (202, job_payload(status="queued")),
+                    (202, job_payload(status="queued")),
+                ]
+            }
+        )
+        self.addCleanup(server.close)
+        config = self.write_client_config(
+            server=server.base_url,
+            api_key="zplly_config_key",
+        )
+        common = [
+            "print",
+            "--client-config",
+            str(config),
+            "--template",
+            "shipping",
+        ]
+
+        code, _, stderr = self.run_cli(*common, "--api-key", "zplly_flag_key")
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+
+        with mock.patch.dict(os.environ, {"ZPLLY_API_KEY": "zplly_env_key"}):
+            code, _, stderr = self.run_cli(*common)
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+
+        code, _, stderr = self.run_cli(*common)
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertEqual(
+            server.authorization,
+            [
+                "Bearer zplly_flag_key",
+                "Bearer zplly_env_key",
+                "Bearer zplly_config_key",
+            ],
+        )
+
+    def test_calibrate_and_test_print_send_api_keys(self) -> None:
+        server = StubHttpServer(
+            {
+                ("POST", "/api/v1/printers/shipping/calibrate"): [(200, calibration_payload())],
+                ("POST", "/api/v1/printers/shipping/test-print"): [
+                    (202, job_payload(status="queued"))
+                ],
+                ("GET", "/api/v1/jobs/job-1"): [(200, job_payload())],
+            }
+        )
+        self.addCleanup(server.close)
+        config = self.write_maintenance_config(port=server.port)
+
+        code, _, stderr = self.run_cli(
+            "calibrate",
+            "--config",
+            str(config),
+            "--printer",
+            "shipping",
+            "--api-key",
+            "zplly_flag_key",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+
+        with mock.patch.dict(os.environ, {"ZPLLY_API_KEY": "zplly_env_key"}):
+            code, _, stderr = self.run_cli(
+                "test-print",
+                "--config",
+                str(config),
+                "--printer",
+                "shipping",
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertEqual(
+            server.authorization,
+            ["Bearer zplly_flag_key", "Bearer zplly_env_key", "Bearer zplly_env_key"],
+        )
+
+    def test_apikey_create_list_revoke(self) -> None:
+        config = self.write_valid_project()
+        keys_path = self.directory / "api_keys.toml"
+        code, stdout, stderr = self.run_cli(
+            "apikey",
+            "create",
+            "--config",
+            str(config),
+            "--name",
+            "laptop",
+            "--scope",
+            "print",
+            "--scope",
+            "read",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertIn("created API key 'laptop'", stdout)
+        token = ""
+        for line in stdout.splitlines():
+            if line.startswith("key: "):
+                token = line.removeprefix("key: ").strip()
+        self.assertTrue(token.startswith("zplly_"))
+        self.assertEqual(stat.S_IMODE(keys_path.stat().st_mode), 0o600)
+        content = keys_path.read_text(encoding="utf-8")
+        self.assertNotIn(token, content)
+        self.assertIn(hash_api_key(token), content)
+
+        records = load_key_records(keys_path)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0].name, "laptop")
+        self.assertEqual(records[0].scopes, (Scope.PRINT, Scope.READ))
+
+        code, stdout, stderr = self.run_cli("apikey", "list", "--config", str(config))
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertEqual(stdout, "laptop: print, read\n")
+
+        code, stdout, stderr = self.run_cli(
+            "apikey",
+            "create",
+            "--config",
+            str(config),
+            "--name",
+            "laptop",
+            "--scope",
+            "admin",
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("already exists", stderr)
+
+        code, stdout, stderr = self.run_cli(
+            "apikey",
+            "revoke",
+            "--config",
+            str(config),
+            "--name",
+            "laptop",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertIn("revoked API key 'laptop'", stdout)
+        self.assertEqual(load_key_records(keys_path), ())
+
+        code, stdout, stderr = self.run_cli("apikey", "list", "--config", str(config))
+        self.assertEqual(code, 0)
+        self.assertEqual(stdout, "no API keys configured\n")
+
+        code, stdout, stderr = self.run_cli(
+            "apikey",
+            "revoke",
+            "--config",
+            str(config),
+            "--name",
+            "missing",
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("unknown API key", stderr)
+
+    def test_apikey_create_rejects_invalid_name(self) -> None:
+        config = self.write_valid_project()
+        code, stdout, stderr = self.run_cli(
+            "apikey",
+            "create",
+            "--config",
+            str(config),
+            "--name",
+            "bad name",
+            "--scope",
+            "print",
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("key name must be", stderr)
 
     def test_print_short_data_items(self) -> None:
         server = StubHttpServer({("POST", "/api/v1/print"): [(202, job_payload(status="queued"))]})

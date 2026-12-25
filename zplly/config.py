@@ -24,9 +24,10 @@ from zplly.errors import ConfigError
 
 type BackendName = Literal["usb"]
 
-_TOP_LEVEL_KEYS = frozenset({"server", "templates", "queue", "printers"})
+_TOP_LEVEL_KEYS = frozenset({"server", "templates", "queue", "auth", "printers"})
 _SERVER_KEYS = frozenset({"host", "port"})
 _TEMPLATES_KEYS = frozenset({"directory"})
+_AUTH_KEYS = frozenset({"keys_file"})
 _QUEUE_KEYS = frozenset(
     {
         "max_pending_total",
@@ -87,6 +88,13 @@ class QueueConfig:
     retention_seconds: float = 3600.0
 
 
+@dataclass(frozen=True, slots=True)
+class AuthConfig:
+    """Location of the hashed API-key file."""
+
+    keys_file: Path
+
+
 class MediaTracking(StrEnum):
     GAP = "gap"
     MARK = "mark"
@@ -126,6 +134,7 @@ class Config:
     server: ServerConfig
     templates: TemplatesConfig
     queue: QueueConfig
+    auth: AuthConfig
     printers: tuple[PrinterConfig, ...]
 
 
@@ -172,6 +181,7 @@ def _parse_config(parsed: object, config_path: Path) -> Config:
         server=_parse_server(root),
         templates=_parse_templates(root, source_path.parent),
         queue=_parse_queue(root),
+        auth=_parse_auth(root, source_path.parent),
         printers=_parse_printers(root),
     )
 
@@ -232,6 +242,17 @@ def _parse_queue(root: dict[str, object]) -> QueueConfig:
             table.get("retention_seconds", 3600.0), "queue.retention_seconds"
         ),
     )
+
+
+def _parse_auth(root: dict[str, object], config_dir: Path) -> AuthConfig:
+    table = _section(root, "auth")
+    reject_unknown_keys(table, _AUTH_KEYS, "auth")
+
+    raw_path = expect_nonempty_str(table.get("keys_file", "api_keys.toml"), "auth.keys_file")
+    keys_file = Path(raw_path).expanduser()
+    if not keys_file.is_absolute():
+        keys_file = config_dir / keys_file
+    return AuthConfig(keys_file=keys_file.resolve())
 
 
 def _parse_printers(root: dict[str, object]) -> tuple[PrinterConfig, ...]:

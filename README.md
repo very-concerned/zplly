@@ -59,6 +59,9 @@ port = 8000
 [templates]
 directory = "templates"
 
+[auth]
+keys_file = "api_keys.toml"   # relative to this config file; stores hashed keys
+
 [[printers]]
 id = "shipping"
 name = "Shipping label printer"
@@ -83,6 +86,23 @@ left_shift_dots = 0           # optional; ^LS sign/range -9999..9999
 Queue limits and retention default to the values in `zplly.toml`; unknown keys
 and invalid values fail startup. Printers and templates are file-managed and
 read-only through the API for now.
+
+All `/api/v1` endpoints require a bearer API key; `/healthz` is public. Create
+the key file with `zplly apikey create` before starting the server; a missing
+key file makes `zplly serve` exit with instructions. Keys are stored only as
+SHA-256 hashes and the file is written with mode `0600`.
+
+```bash
+# In the same directory as zplly.toml; creates ./api_keys.toml.
+uv run zplly apikey create --config zplly.toml --name dev --scope admin
+
+uv run zplly apikey list --config zplly.toml
+uv run zplly apikey revoke --config zplly.toml --name dev
+```
+
+The plaintext token is printed once by `apikey create`; save it then. Adding or
+revoking keys requires a server restart because keys are loaded at startup.
+`api_keys.toml` is listed in `.gitignore`; do not commit real key files.
 
 ### Media profile and alignment
 
@@ -161,12 +181,21 @@ Templates are validated at startup; invalid templates fail fast.
 
 ## Running
 
+Create an API key before starting the server, and capture the one-time token:
+
+```bash
+uv run zplly apikey create --config zplly.toml --name dev --scope admin
+export ZPLLY_API_KEY='zplly_...'   # token printed by the command above
+```
+
+Then validate, start, and operate the server:
+
 ```bash
 uv run zplly validate-config --config zplly.toml
 uv run zplly doctor --config zplly.toml
 uv run zplly serve --config zplly.toml
 
-# With the server running (in another terminal):
+# With the server running (in another terminal, with ZPLLY_API_KEY set):
 uv run zplly calibrate --config zplly.toml --printer shipping
 # Wait for calibration to finish feeding labels, then:
 uv run zplly test-print --config zplly.toml --printer shipping
@@ -178,12 +207,18 @@ uv run zplly test-print --config zplly.toml --printer shipping
   printer is not online.
 - `serve` starts a single Uvicorn process. Do **not** run multiple workers or
   instances: the job queue is in memory and multiple processes would race for
-  the same printer.
+  the same printer. It refuses to start if the API keys file is missing and
+  prints the `apikey create` hint.
 - `calibrate` and `test-print` are clients of the running server (using the
   host/port from the config); the server owns the printer so commands are
-  serialized with print jobs. `test-print` accepts `--timeout SECONDS`
-  (default 30) for waiting on completion; an offline printer leaves the job
-  queued, and the CLI reports the timeout.
+  serialized with print jobs. They require an `admin` key via `--api-key` or
+  `ZPLLY_API_KEY`. `test-print` accepts `--timeout SECONDS` (default 30) for
+  waiting on completion; an offline printer leaves the job queued, and the CLI
+  reports the timeout.
+- Interactive API docs: <http://127.0.0.1:8000/docs> (and
+  `/openapi.json`). Swagger UI loads its own static assets from a CDN; that is
+  the only external request, made by the browser. The service itself makes no
+  outbound requests and has no preview/external-service integration.
 
 ## Printing from the CLI
 
@@ -197,12 +232,14 @@ config:
 [client]
 server = "http://zplly.local:8000"
 printer = "shipping"
+api_key = "zplly_..."
 ```
 
 This file is read automatically if present. `XDG_CONFIG_HOME` is respected;
 when it is unset or relative, `~/.config` is used. A missing default file is
-fine, and the file may set only one of the two fields. Use `--client-config
-PATH` to point at a different file (which must exist).
+fine, and the file may set only some of the fields. Use `--client-config PATH`
+to point at a different file (which must exist). If the file contains
+`api_key`, restrict permissions with `chmod 600`.
 
 With defaults configured:
 
@@ -219,6 +256,9 @@ zplly print --template shipping -d order_id=ORD-1234 -d customer_name=Ada
 Flags:
 
 - `--server URL` and `--printer ID` override the client config.
+- `--api-key TOKEN` overrides the API key. Precedence is `--api-key`, then the
+  `ZPLLY_API_KEY` environment variable, then `[client] api_key` in the client
+  config.
 - `--data JSON`, `--data-file PATH` (`-` reads stdin), or repeated
   `-d KEY=VALUE` / `--data-item KEY=VALUE` (alias: `--set KEY=VALUE`) supply
   template data. `-d` values are always strings (so `asset_id=123` renders as
@@ -234,11 +274,8 @@ Flags:
 - `--client-config PATH` selects a specific client config file.
 
 `calibrate` and `test-print` still use the local server config (`--config
-zplly.toml`) so they can validate the local media profile.
-- Interactive API docs: <http://127.0.0.1:8000/docs> (and
-  `/openapi.json`). Swagger UI loads its own static assets from a CDN; that is
-  the only external request, made by the browser. The service itself makes no
-  outbound requests and has no preview/external-service integration.
+zplly.toml`) so they can validate the local media profile; they accept
+`--api-key` or `ZPLLY_API_KEY` for authentication.
 
 ### Deploying as a systemd service
 
@@ -309,9 +346,27 @@ sudo install -o root -g root -m 0644 templates/*.toml /etc/zplly/templates/
 ```
 
 Edit `/etc/zplly/zplly.toml` for the target printer (VID/PID/serial, media
-profile, etc.). The service only needs read access; keep the files root-owned.
-Changing templates requires a service restart because templates are loaded at
-startup.
+profile, etc.), and point the API key file at a writable service state
+directory:
+
+```toml
+[auth]
+keys_file = "/var/lib/zplly/api_keys.toml"
+```
+
+The config and templates are root-owned and only read by the service. Create
+the state directory owned by the service user, then generate the first key
+(plaintext is printed once):
+
+```bash
+sudo install -d -o zplly -g zplly -m 0700 /var/lib/zplly
+sudo -u zplly /opt/zplly/.venv/bin/zplly apikey create \
+  --config /etc/zplly/zplly.toml --name admin --scope admin
+```
+
+Save the printed token; `apikey create` and `apikey revoke` write
+`/var/lib/zplly/api_keys.toml` atomically with mode `0600`. Restart `zplly`
+after changing keys or templates because both are loaded at startup.
 
 Validate the configuration and hardware access as the service user before
 starting the daemon:
@@ -338,7 +393,8 @@ After=local-fs.target
 [Service]
 Type=simple
 User=zplly
-Group=lp
+Group=zplly
+SupplementaryGroups=lp
 WorkingDirectory=/opt/zplly
 ExecStart=/opt/zplly/.venv/bin/zplly serve --config /etc/zplly/zplly.toml
 Restart=on-failure
@@ -383,24 +439,30 @@ Verify the API:
 
 ```bash
 curl http://127.0.0.1:8000/healthz
-curl http://127.0.0.1:8000/api/v1/printers
+export ZPLLY_API_KEY='zplly_...'   # admin token from apikey create
+curl -H "Authorization: Bearer $ZPLLY_API_KEY" \
+  http://127.0.0.1:8000/api/v1/printers
 ```
 
 With the service running, calibrate and test-print through the CLI (the CLI
-uses the host/port in the config to reach the local server):
+uses the host/port in the config to reach the local server and needs an
+`admin` key via `ZPLLY_API_KEY` or `--api-key`):
 
 ```bash
-sudo -u zplly /opt/zplly/.venv/bin/zplly calibrate \
+sudo -u zplly env ZPLLY_API_KEY="$ZPLLY_API_KEY" \
+  /opt/zplly/.venv/bin/zplly calibrate \
   --config /etc/zplly/zplly.toml --printer shipping
 # Wait for calibration to finish feeding labels, then:
-sudo -u zplly /opt/zplly/.venv/bin/zplly test-print \
+sudo -u zplly env ZPLLY_API_KEY="$ZPLLY_API_KEY" \
+  /opt/zplly/.venv/bin/zplly test-print \
   --config /etc/zplly/zplly.toml --printer shipping
 ```
 
-To expose the API to other machines, use a reverse proxy or a firewall as
-appropriate; the server has no authentication yet (see "Security and current
-scope"). A remote client can use the CLI with the XDG client config described
-in "Printing from the CLI".
+To expose the API to other machines, use a reverse proxy with TLS or a
+firewall as appropriate; all `/api/v1` routes require API keys, while
+`/healthz` is public. A remote client can use the CLI with the XDG client
+config described in "Printing from the CLI" (including `api_key`, or with
+`ZPLLY_API_KEY`/`--api-key`).
 
 #### 5. Updating
 
@@ -412,13 +474,16 @@ sudo systemctl restart zplly
 ```
 
 A restart drops queued in-memory jobs. Check that the queue is empty (or accept
-the loss) before restarting, and update any changed templates in
-`/etc/zplly/templates` before the restart.
+the loss) before restarting, update any changed templates in
+`/etc/zplly/templates`, and apply any key changes in
+`/var/lib/zplly/api_keys.toml` (the key file and state directory are not
+touched by package upgrades).
 
 ## REST API
 
-All application endpoints are under `/api/v1`. Errors use
-`{"error": {"code": "...", "message": "..."}}`.
+All application endpoints are under `/api/v1` and require
+`Authorization: Bearer <api-key>`. `/healthz`, `/docs`, and `/openapi.json` are
+public. Errors use `{"error": {"code": "...", "message": "..."}}`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -434,10 +499,43 @@ All application endpoints are under `/api/v1`. Errors use
 | `GET` | `/api/v1/templates` | Template summaries and placeholder names. |
 | `GET` | `/api/v1/templates/{id}` | Template details including source ZPL. |
 
+### Authentication and API keys
+
+Keys are generated with `zplly apikey create` (see "Configuration") and stored
+only as SHA-256 hashes in the TOML key file:
+
+```toml
+[[keys]]
+name = "laptop"
+hash = "sha256$..."                 # 64 lowercase hex characters
+scopes = ["print", "read"]
+```
+
+Scopes:
+
+| Scope | Grants |
+| --- | --- |
+| `print` | `POST /api/v1/print`, `DELETE /api/v1/jobs/{id}` (cancel queued jobs) |
+| `read` | `GET` jobs, printers, and templates |
+| `admin` | Superset of `print` and `read`, plus `calibrate` and `test-print`; intended for future management endpoints |
+
+- Send keys as `Authorization: Bearer zplly_...`.
+- In Swagger UI (`/docs`), click **Authorize** (top right), paste the raw key
+  (without the `Bearer ` prefix), and confirm. The lock icons apply it to
+  **Try it out** requests; `persistAuthorization` keeps it across reloads in
+  that browser.
+- Missing/invalid keys return `401 unauthorized` with `WWW-Authenticate: Bearer`;
+  a valid key without the needed scope returns `403 insufficient_scope`.
+- The plaintext token is shown only by `apikey create`; it is never stored or
+  returned by the API. Use `apikey list` to see names/scopes and
+  `apikey revoke` to remove one. Restart the server after key changes.
+- Tokens are not logged; avoid putting them in URLs.
+
 ### Submit a print job
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/v1/print \
+  -H "Authorization: Bearer $ZPLLY_API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{
         "printer": "shipping",
@@ -490,6 +588,8 @@ dropped.
 
 ### Common errors
 
+- `401`: `unauthorized` (missing or invalid API key)
+- `403`: `insufficient_scope`
 - `404`: `printer_not_found`, `template_not_found`, `job_not_found`
 - `409`: `job_not_cancellable`, `media_profile_missing`
 - `413`: `request_too_large` (HTTP body limit), `rendered_zpl_too_large`
@@ -504,12 +604,16 @@ history.
 
 ## Security and current scope
 
-- The server binds to `127.0.0.1` by default and has **no authentication yet**.
-  Do not expose it publicly until API keys are implemented. Calibration and
-  test-print endpoints perform physical actions and will require an admin
-  scope once API keys exist. The client config currently holds only a server
-  URL and printer ID; secrets will be handled separately when auth is added.
+- The server binds to `127.0.0.1` by default. All `/api/v1` endpoints require a
+  scoped bearer API key; calibration and test-print require `admin`. `/healthz`
+  and the API docs/schema are public. Use TLS (for example a reverse proxy)
+  before exposing the API beyond a trusted network; bearer tokens are sent in
+  plaintext over HTTP.
+- API keys are hashed at rest in a mode `0600` key file; plaintext is shown
+  only once at creation. Client configs containing `api_key` should be mode
+  `0600`, and `ZPLLY_API_KEY`/`--api-key` can be used instead of storing the
+  token. Keys are not written to logs.
 - Request bodies, rendered ZPL, queue sizes, and retained job counts are
   bounded. Labels and job data are not written to logs.
-- Template/printer CRUD, web UI, preview, network printers, and API keys are
-  planned for later phases; see [`PLAN.md`](./PLAN.md).
+- Template/printer CRUD, web UI, preview, and network printers are planned for
+  later phases; see [`PLAN.md`](./PLAN.md).

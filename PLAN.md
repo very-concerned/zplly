@@ -32,7 +32,10 @@ queue instead of network printers and on-disk job history.
   Calibration applies the profile, runs `~JC`, and saves settings; maintenance
   commands are serialized with print jobs by the server.
 - CLI client (`zplly print`) for submitting jobs to a remote server, with
-  optional XDG client defaults for the server URL and printer.
+  optional XDG client defaults for the server URL, printer, and API key.
+- Scoped bearer API keys stored only as hashes, with `zplly apikey`
+  create/list/revoke management and client support for `api_key`,
+  `ZPLLY_API_KEY`, and `--api-key`.
 - Type-checked with `ty`, formatted/linted with `ruff`, developed with
   `mise`/`uv`.
 - A pure-Python project wheel with no native code of our own. Dependencies are
@@ -41,8 +44,9 @@ queue instead of network printers and on-disk job history.
 
 ### Explicit non-goals for the first release
 
-- Web UI, authentication/API keys, CORS, and user management (API keys are the
-  next phase; the API will be structured so they can be added as a dependency).
+- Web UI, CORS, and multi-user management. API-key authentication and scopes
+  are implemented for `/api/v1`; management endpoints and UI scoping remain
+  future work.
 - Persistent job queue/history. Queue and completed-job records disappear on
   restart, by design.
 - Label preview rendering (Labelary or otherwise). The service makes no
@@ -395,23 +399,34 @@ constraint. The response is `202 Accepted` with the job ID and initial status.
 Job responses expose metadata and progress (`bytes_total`, `bytes_written`)
 but not the rendered ZPL.
 
-Status codes: `404` unknown printer/template/job, `409` cancellation of a job
-that is already in progress/terminal or a missing media profile, `413`
-oversized request/rendering, `422` invalid input or missing placeholder values,
-`429` queue full, `502` printer command failure, `503` printer unavailable for
+Status codes: `401` missing/invalid API key, `403` insufficient scope, `404`
+unknown printer/template/job, `409` cancellation of a job that is already in
+progress/terminal or a missing media profile, `413` oversized
+request/rendering, `422` invalid input or missing placeholder values, `429`
+queue full, `502` printer command failure, `503` printer unavailable for
 calibration.
 
-### Authentication boundary (next phase)
+### Authentication and scopes
 
-- All `/api/v1` routes will sit behind one auth dependency/middleware; `/healthz`
-  stays unauthenticated.
-- API keys will be sent as bearer tokens, stored only as hashes, and carry
-  scopes (for example `print`, `read`, `admin`). Key generation/revocation and
-  scopes get their own small design pass before implementation.
-- For now the server binds to `127.0.0.1` by default. Exposing it publicly
-  before auth exists is explicitly unsupported. TLS termination belongs at a
-  reverse proxy or a later deployment layer.
-- The future React UI will be served same-origin, so CORS is not enabled by
+- All `/api/v1` routes require `Authorization: Bearer <key>`; `/healthz`,
+  `/docs`, and `/openapi.json` stay public.
+- Scopes: `print` (submit print jobs and cancel queued jobs), `read` (jobs,
+  printers, templates), and `admin` (superset of print/read plus calibration,
+  test-print, and future management). Missing/invalid keys return `401
+  unauthorized` with `WWW-Authenticate: Bearer`; missing scope returns `403
+  insufficient_scope`.
+- Keys are stored only as `sha256$<hex>` hashes in the key file configured by
+  `[auth] keys_file` (default `api_keys.toml` relative to the server config).
+  `zplly apikey create` generates a high-entropy `zplly_...` token, writes the
+  hash atomically with mode `0600`, and prints the token once; `list` and
+  `revoke` manage existing keys. The server loads keys at startup and refuses
+  to start if the key file is missing, so changes require a restart.
+- Client authentication precedence is `--api-key`, then `ZPLLY_API_KEY`, then
+  `[client] api_key` in the XDG client config (for `zplly print`);
+  `calibrate`/`test-print` use `--api-key` or `ZPLLY_API_KEY`.
+- Tokens are never logged or returned by the API. The server still binds to
+  `127.0.0.1` by default; TLS belongs at a reverse proxy for remote exposure.
+  The future React UI will be served same-origin, so CORS is not enabled by
   default.
 
 ## 7. Configuration and CLI (draft)
@@ -429,6 +444,9 @@ port = 8000
 
 [templates]
 directory = "templates"       # relative to this file
+
+[auth]
+keys_file = "api_keys.toml"   # hashed API keys; relative to this file
 
 [queue]
 max_pending_total = 1000
@@ -479,7 +497,10 @@ printer = "shipping"
 `--server`/`--printer` override the file, `--client-config PATH` selects
 another file, and template data comes from exactly one of `--data JSON`,
 `--data-file PATH` (or stdin with `-`), or repeated `-d KEY=VALUE` /
-`--data-item KEY=VALUE` (alias `--set`) strings.
+`--data-item KEY=VALUE` (alias `--set`) strings. The optional `api_key` field
+(config mode `0600` recommended) is overridden by `ZPLLY_API_KEY` and
+`--api-key`. `zplly apikey create/list/revoke --config <server-config>`
+manages the server key file and needs no running server.
 The command returns after the server accepts the job unless `--wait` is given;
 `--wait` exits non-zero unless the job reaches `completed`.
 
@@ -498,10 +519,10 @@ The command returns after the server accepts the job unless `--wait` is given;
   external request and carry no label data. No preview service is called, so
   label data cannot leave the host; any future preview integration must be
   explicitly opt-in.
-- API keys with hashed storage and scopes are the next security milestone;
-  calibration and test-print endpoints will require an admin scope. Until then,
-  deployment docs should show a local-only systemd service and reverse proxy
-  guidance.
+- API keys are enforced on all `/api/v1` routes, stored only as hashes, and
+  scoped; calibration/test-print require `admin`. Key files and client configs
+  holding `api_key` should be mode `0600`; tokens are never logged. TLS
+  termination is still expected at a reverse proxy for remote exposure.
 
 ## 9. Tooling, typing, and tests
 
@@ -550,8 +571,9 @@ The command returns after the server accepts the job unless `--wait` is given;
    non-blocking `/dev/usb/lp*` writer with timeouts and partial-write handling,
    `zplly doctor`, Arch/Debian/Raspberry Pi docs, and real-printer validation.
 4. **API keys and operational hardening** — bearer API keys with hashed
-   storage and scopes, deployment documentation, packaging checks for x86_64
-   and aarch64, and CI.
+   storage, scopes, and `zplly apikey` management (implemented), plus
+   deployment documentation; CI and packaging checks for x86_64 and aarch64
+   remain.
 5. **Later** — template/printer CRUD, management UI, an explicitly opt-in
    preview integration, network (TCP 9100) backend, reprint/history features if
    they are still wanted. These are deliberately outside the initial server.

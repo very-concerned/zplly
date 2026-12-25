@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from zplly.config import (
+    AuthConfig,
     Config,
     MediaConfig,
     MediaTracking,
@@ -71,6 +72,7 @@ def make_config(
         server=ServerConfig(),
         templates=TemplatesConfig(directory=Path("/tmp/zplly-test-templates")),
         queue=queue or QueueConfig(),
+        auth=AuthConfig(keys_file=Path("/tmp/zplly-test-api-keys.toml")),
         printers=printers,
     )
 

@@ -9,11 +9,23 @@ from httpx2 import Response
 from tests.fakes import FakeBackend
 from tests.helpers import make_config, make_media, make_printer, make_template
 from zplly.api.app import create_app
+from zplly.auth import ApiKeyRecord, ApiKeyStore, Scope, hash_api_key
 from zplly.config import Config, QueueConfig
 from zplly.manager import PrintManager
 from zplly.media import build_calibration_zpl, build_test_label_zpl
 from zplly.printers.base import PrinterError, SendFailure
 from zplly.templates import Template
+
+TEST_API_KEY = "zplly_test_admin_key"
+TEST_KEY_STORE = ApiKeyStore(
+    [
+        ApiKeyRecord(
+            name="test-admin",
+            key_hash=hash_api_key(TEST_API_KEY),
+            scopes=(Scope.ADMIN,),
+        )
+    ]
+)
 
 
 def as_object(value: object) -> dict[str, object]:
@@ -62,13 +74,22 @@ class ApiTests(unittest.TestCase):
         *,
         config: Config | None = None,
         templates: dict[str, Template] | None = None,
+        api_keys: ApiKeyStore | None = None,
+        headers: dict[str, str] | None = None,
     ) -> TestClient:
         manager = PrintManager(
             config or make_config(make_printer("shipping")),
             templates or {"shipping": make_template("shipping")},
             {"usb": self.backend},
         )
-        return self.enterContext(TestClient(create_app(manager)))
+        app = create_app(
+            manager,
+            api_keys=TEST_KEY_STORE if api_keys is None else api_keys,
+        )
+        request_headers = (
+            {"Authorization": f"Bearer {TEST_API_KEY}"} if headers is None else headers
+        )
+        return self.enterContext(TestClient(app, headers=request_headers))
 
     def wait_for_job(
         self,
@@ -100,6 +121,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(docs.status_code, 200)
         self.assertIn("text/html", docs.headers.get("content-type", ""))
         self.assertIn("swagger", docs.text.lower())
+        self.assertIn("persistAuthorization", docs.text)
 
         openapi = client.get("/openapi.json")
         self.assertEqual(openapi.status_code, 200)
@@ -107,6 +129,14 @@ class ApiTests(unittest.TestCase):
         paths = as_object(schema["paths"])
         self.assertIn("/api/v1/print", paths)
         self.assertIn("/healthz", paths)
+        components = as_object(schema["components"])
+        security_schemes = as_object(components["securitySchemes"])
+        scheme = as_object(security_schemes["ZpllyBearer"])
+        self.assertEqual(scheme["type"], "http")
+        self.assertEqual(scheme["scheme"], "bearer")
+        self.assertEqual(scheme["bearerFormat"], "zplly API key")
+        print_operation = as_object(as_object(paths["/api/v1/print"])["post"])
+        self.assertEqual(print_operation["security"], [{"ZpllyBearer": []}])
 
     def test_print_success_and_job_status(self) -> None:
         client = self.make_client()

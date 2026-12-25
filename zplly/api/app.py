@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -15,11 +16,16 @@ from zplly.api.errors import error_response, map_domain_error
 from zplly.api.middleware import RequestSizeLimitMiddleware
 from zplly.api.routes import router
 from zplly.api.schemas import ErrorResponse
-from zplly.errors import ZpllyError
+from zplly.auth import ApiKeyStore, load_key_store
+from zplly.errors import AuthenticationError, ZpllyError
 from zplly.manager import PrintManager
+
+logger = logging.getLogger(__name__)
 
 _ERROR_RESPONSES: dict[int | str, dict[str, object]] = {
     400: {"model": ErrorResponse},
+    401: {"model": ErrorResponse},
+    403: {"model": ErrorResponse},
     404: {"model": ErrorResponse},
     409: {"model": ErrorResponse},
     413: {"model": ErrorResponse},
@@ -30,8 +36,15 @@ _ERROR_RESPONSES: dict[int | str, dict[str, object]] = {
 }
 
 
-def create_app(manager: PrintManager) -> FastAPI:
+def create_app(manager: PrintManager, *, api_keys: ApiKeyStore | None = None) -> FastAPI:
     """Build the FastAPI application around a print manager."""
+    if api_keys is None:
+        api_keys = load_key_store(manager.config.auth.keys_file)
+        if len(api_keys) == 0:
+            logger.warning(
+                "no API keys configured in %s; all /api/v1 requests will be rejected",
+                manager.config.auth.keys_file,
+            )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
@@ -47,8 +60,10 @@ def create_app(manager: PrintManager) -> FastAPI:
         description="Render ZPL templates and print them to local USB label printers.",
         lifespan=lifespan,
         responses=_ERROR_RESPONSES,
+        swagger_ui_parameters={"persistAuthorization": True},
     )
     app.state.manager = manager
+    app.state.api_keys = api_keys
     app.add_middleware(
         RequestSizeLimitMiddleware,
         max_bytes=manager.config.queue.max_request_bytes,
@@ -64,6 +79,13 @@ def create_app(manager: PrintManager) -> FastAPI:
 async def _handle_zplly_error(_request: Request, exc: Exception) -> JSONResponse:
     if not isinstance(exc, ZpllyError):
         return error_response(500, "internal_error", "An unexpected error occurred")
+    if isinstance(exc, AuthenticationError):
+        return error_response(
+            401,
+            "unauthorized",
+            str(exc),
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     status_code, code, message = map_domain_error(exc)
     return error_response(status_code, code, message)
 

@@ -80,11 +80,13 @@ class ClientConfigTests(unittest.TestCase):
             [client]
             server = "http://zplly.local:8000/"
             printer = "shipping"
+            api_key = "zplly_test_key"
             """
         )
         config = load_client_config(path)
         self.assertEqual(config.server, "http://zplly.local:8000")
         self.assertEqual(config.printer, "shipping")
+        self.assertEqual(config.api_key, "zplly_test_key")
         self.assertEqual(config.source_path, path.resolve())
 
     def test_load_from_default_xdg_location(self) -> None:
@@ -108,11 +110,13 @@ class ClientConfigTests(unittest.TestCase):
         config = load_client_config(path)
         self.assertIsNone(config.server)
         self.assertIsNone(config.printer)
+        self.assertIsNone(config.api_key)
 
         path = self.write_config('[client]\nprinter = "shipping"\n')
         config = load_client_config(path)
         self.assertIsNone(config.server)
         self.assertEqual(config.printer, "shipping")
+        self.assertIsNone(config.api_key)
 
     def test_invalid_configs_are_rejected(self) -> None:
         cases: list[tuple[str, str, str]] = [
@@ -148,6 +152,13 @@ class ClientConfigTests(unittest.TestCase):
             ),
             ("printer not string", "[client]\nprinter = 1\n", "client.printer: expected a string"),
             ("printer empty", '[client]\nprinter = ""\n', "client.printer: must not be empty"),
+            ("api key not string", "[client]\napi_key = 1\n", "client.api_key: expected a string"),
+            ("api key empty", '[client]\napi_key = ""\n', "client.api_key: must not be empty"),
+            (
+                "api key whitespace",
+                '[client]\napi_key = "a b"\n',
+                "client.api_key: must not contain whitespace",
+            ),
             ("client not table", 'client = "x"\n', "client: expected a table"),
         ]
         for name, content, expected in cases:

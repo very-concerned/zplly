@@ -16,7 +16,7 @@ from zplly._toml import (
 )
 from zplly.errors import ClientConfigError
 
-_CLIENT_KEYS = frozenset({"server", "printer"})
+_CLIENT_KEYS = frozenset({"server", "printer", "api_key"})
 _ROOT_KEYS = frozenset({"client"})
 
 
@@ -26,6 +26,7 @@ class ClientConfig:
 
     server: str | None = None
     printer: str | None = None
+    api_key: str | None = None
     source_path: Path | None = None
 
 
@@ -107,4 +108,15 @@ def _parse_client_config(parsed: object, source_path: Path) -> ClientConfig:
     if "printer" in table:
         printer = expect_nonempty_str(table["printer"], "client.printer")
 
-    return ClientConfig(server=server, printer=printer, source_path=source_path)
+    api_key: str | None = None
+    if "api_key" in table:
+        api_key = expect_nonempty_str(table["api_key"], "client.api_key")
+        if any(char.isspace() for char in api_key):
+            raise TomlValueError("client.api_key: must not contain whitespace")
+
+    return ClientConfig(
+        server=server,
+        printer=printer,
+        api_key=api_key,
+        source_path=source_path,
+    )

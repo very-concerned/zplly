@@ -13,6 +13,9 @@ max_request_bytes = 1048576
 retained_jobs = 10000
 retention_seconds = 3600
 
+[auth]
+keys_file = "api_keys.toml"
+
 [[printers]]
 id = "shipping"
 name = "Shipping label printer"

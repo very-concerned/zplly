@@ -7,11 +7,13 @@ from collections.abc import Mapping
 from fastapi.responses import JSONResponse
 
 from zplly.errors import (
+    AuthenticationError,
     InvalidFieldValueError,
     JobNotCancellableError,
     JobNotFoundError,
     MediaProfileMissingError,
     MissingFieldValueError,
+    PermissionDeniedError,
     PrinterCommandFailedError,
     PrinterNotFoundError,
     PrinterUnavailableError,
@@ -42,6 +44,10 @@ def error_response(
 
 def map_domain_error(exc: ZpllyError) -> tuple[int, str, str]:
     """Map an expected application error to HTTP status, code, and message."""
+    if isinstance(exc, AuthenticationError):
+        return 401, "unauthorized", str(exc)
+    if isinstance(exc, PermissionDeniedError):
+        return 403, "insufficient_scope", str(exc)
     if isinstance(exc, PrinterNotFoundError):
         return 404, "printer_not_found", str(exc)
     if isinstance(exc, TemplateNotFoundError):

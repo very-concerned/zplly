@@ -80,6 +80,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.server.host, "127.0.0.1")
         self.assertEqual(config.server.port, 8000)
         self.assertEqual(config.templates.directory, (self.directory / "templates").resolve())
+        self.assertEqual(config.auth.keys_file, (self.directory / "api_keys.toml").resolve())
         self.assertEqual(config.queue.max_pending_total, 1000)
         self.assertEqual(config.queue.max_pending_per_printer, 100)
         self.assertEqual(config.queue.max_zpl_bytes, 131_072)
@@ -106,6 +107,9 @@ class ConfigTests(unittest.TestCase):
             retained_jobs = 20
             retention_seconds = 1.5
 
+            [auth]
+            keys_file = "secrets/api_keys.toml"
+
             [[printers]]
             id = "shipping"
             name = "Shipping label printer"
@@ -129,6 +133,10 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.queue.max_request_bytes, 4096)
         self.assertEqual(config.queue.retained_jobs, 20)
         self.assertEqual(config.queue.retention_seconds, 1.5)
+        self.assertEqual(
+            config.auth.keys_file,
+            (self.directory / "secrets" / "api_keys.toml").resolve(),
+        )
         printer = config.printers[0]
         self.assertEqual(printer.id, "shipping")
         self.assertEqual(printer.name, "Shipping label printer")
@@ -282,6 +290,7 @@ class ConfigTests(unittest.TestCase):
             "server": "[server]\nbogus = 1\n",
             "templates": "[templates]\nbogus = 1\n",
             "queue": "[queue]\nbogus = 1\n",
+            "auth": "[auth]\nbogus = 1\n",
             "printer": self.minimal_printer("bogus = 1"),
         }
         for name, content in cases.items():
@@ -306,9 +315,28 @@ class ConfigTests(unittest.TestCase):
         self.assertIn("not valid UTF-8", str(caught.exception))
 
     def test_sections_must_be_tables(self) -> None:
-        for content in ["server = 'x'", "templates = 1", "queue = []"]:
+        for content in ["server = 'x'", "templates = 1", "queue = []", "auth = 'x'"]:
             with self.subTest(content=content):
                 self.assert_config_error(content, "expected a table")
+
+    def test_auth_validation(self) -> None:
+        cases = {
+            "keys file empty": (
+                '[auth]\nkeys_file = ""',
+                "auth.keys_file: must not be empty",
+            ),
+            "keys file not string": (
+                "[auth]\nkeys_file = 1",
+                "auth.keys_file: expected a string",
+            ),
+        }
+        for name, (content, expected) in cases.items():
+            with self.subTest(case=name):
+                self.assert_config_error(content, expected)
+
+        absolute = self.directory / "keys.toml"
+        path = self.write_config(f'[auth]\nkeys_file = "{absolute}"\n')
+        self.assertEqual(load_config(path).auth.keys_file, absolute.resolve())
 
     def test_printers_must_be_an_array_of_tables(self) -> None:
         self.assert_config_error("printers = 'shipping'", "expected an array of tables")

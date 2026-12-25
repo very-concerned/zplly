@@ -80,10 +80,17 @@ class ServerResponseError(ServerClientError):
 
 
 class ServerClient:
-    def __init__(self, base_url: str, *, timeout: float = 10.0) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        api_key: str | None = None,
+        timeout: float = 10.0,
+    ) -> None:
         if not base_url:
             raise ValueError("base_url must not be empty")
         self._base_url = base_url.rstrip("/")
+        self._api_key = api_key
         self._timeout = timeout
 
     def submit_print(
@@ -125,6 +132,8 @@ class ServerClient:
     ) -> object:
         body: bytes | None = None
         headers: dict[str, str] = {}
+        if self._api_key is not None:
+            headers["Authorization"] = f"Bearer {self._api_key}"
         if json_body is not None:
             body = json.dumps(json_body).encode("utf-8")
             headers["Content-Type"] = "application/json"

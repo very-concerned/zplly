@@ -7,6 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi import status as http_status
 
+from zplly.api.auth import require_scope
 from zplly.api.schemas import (
     CalibrationResponse,
     HealthResponse,
@@ -16,6 +17,7 @@ from zplly.api.schemas import (
     TemplateDetail,
     TemplateSummary,
 )
+from zplly.auth import ApiKeyIdentity, Scope
 from zplly.errors import JobNotFoundError, PrinterNotFoundError, TemplateNotFoundError
 from zplly.jobs import JobStatus
 from zplly.manager import PrintManager
@@ -31,6 +33,9 @@ def get_manager(request: Request) -> PrintManager:
 
 
 ManagerDep = Annotated[PrintManager, Depends(get_manager)]
+AuthPrint = Annotated[ApiKeyIdentity, Depends(require_scope(Scope.PRINT))]
+AuthRead = Annotated[ApiKeyIdentity, Depends(require_scope(Scope.READ))]
+AuthAdmin = Annotated[ApiKeyIdentity, Depends(require_scope(Scope.ADMIN))]
 
 
 @router.get("/healthz", response_model=HealthResponse, tags=["system"])
@@ -44,7 +49,11 @@ async def healthz() -> HealthResponse:
     status_code=http_status.HTTP_202_ACCEPTED,
     tags=["printing"],
 )
-async def submit_print(payload: PrintRequest, manager: ManagerDep) -> JobResponse:
+async def submit_print(
+    payload: PrintRequest,
+    manager: ManagerDep,
+    _auth: AuthPrint,
+) -> JobResponse:
     view = manager.submit(
         printer_id=payload.printer,
         template_id=payload.template,
@@ -57,6 +66,7 @@ async def submit_print(payload: PrintRequest, manager: ManagerDep) -> JobRespons
 @router.get("/api/v1/jobs", response_model=list[JobResponse], tags=["jobs"])
 async def list_jobs(
     manager: ManagerDep,
+    _auth: AuthRead,
     printer: str | None = None,
     status: Annotated[JobStatus | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
@@ -68,7 +78,7 @@ async def list_jobs(
 
 
 @router.get("/api/v1/jobs/{job_id}", response_model=JobResponse, tags=["jobs"])
-async def get_job(job_id: str, manager: ManagerDep) -> JobResponse:
+async def get_job(job_id: str, manager: ManagerDep, _auth: AuthRead) -> JobResponse:
     view = manager.get_job(job_id)
     if view is None:
         raise JobNotFoundError(job_id)
@@ -76,17 +86,17 @@ async def get_job(job_id: str, manager: ManagerDep) -> JobResponse:
 
 
 @router.delete("/api/v1/jobs/{job_id}", response_model=JobResponse, tags=["jobs"])
-async def cancel_job(job_id: str, manager: ManagerDep) -> JobResponse:
+async def cancel_job(job_id: str, manager: ManagerDep, _auth: AuthPrint) -> JobResponse:
     return JobResponse.from_view(manager.cancel_job(job_id))
 
 
 @router.get("/api/v1/printers", response_model=list[PrinterResponse], tags=["printers"])
-async def list_printers(manager: ManagerDep) -> list[PrinterResponse]:
+async def list_printers(manager: ManagerDep, _auth: AuthRead) -> list[PrinterResponse]:
     return [PrinterResponse.from_view(view) for view in manager.list_printers()]
 
 
 @router.get("/api/v1/printers/{printer_id}", response_model=PrinterResponse, tags=["printers"])
-async def get_printer(printer_id: str, manager: ManagerDep) -> PrinterResponse:
+async def get_printer(printer_id: str, manager: ManagerDep, _auth: AuthRead) -> PrinterResponse:
     view = manager.get_printer(printer_id)
     if view is None:
         raise PrinterNotFoundError(printer_id)
@@ -98,7 +108,9 @@ async def get_printer(printer_id: str, manager: ManagerDep) -> PrinterResponse:
     response_model=CalibrationResponse,
     tags=["printers"],
 )
-async def calibrate_printer(printer_id: str, manager: ManagerDep) -> CalibrationResponse:
+async def calibrate_printer(
+    printer_id: str, manager: ManagerDep, _auth: AuthAdmin
+) -> CalibrationResponse:
     result = await manager.calibrate_printer(printer_id)
     return CalibrationResponse.from_result(result)
 
@@ -109,12 +121,12 @@ async def calibrate_printer(printer_id: str, manager: ManagerDep) -> Calibration
     status_code=http_status.HTTP_202_ACCEPTED,
     tags=["printers"],
 )
-async def test_print(printer_id: str, manager: ManagerDep) -> JobResponse:
+async def test_print(printer_id: str, manager: ManagerDep, _auth: AuthAdmin) -> JobResponse:
     return JobResponse.from_view(manager.submit_test_print(printer_id))
 
 
 @router.get("/api/v1/templates", response_model=list[TemplateSummary], tags=["templates"])
-async def list_templates(manager: ManagerDep) -> list[TemplateSummary]:
+async def list_templates(manager: ManagerDep, _auth: AuthRead) -> list[TemplateSummary]:
     return [
         TemplateSummary.from_template(template)
         for template in sorted(manager.templates.values(), key=lambda item: item.id)
@@ -126,7 +138,7 @@ async def list_templates(manager: ManagerDep) -> list[TemplateSummary]:
     response_model=TemplateDetail,
     tags=["templates"],
 )
-async def get_template(template_id: str, manager: ManagerDep) -> TemplateDetail:
+async def get_template(template_id: str, manager: ManagerDep, _auth: AuthRead) -> TemplateDetail:
     template = manager.templates.get(template_id)
     if template is None:
         raise TemplateNotFoundError(template_id)

@@ -7,12 +7,14 @@ import asyncio
 import json
 import logging
 import math
+import os
 import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
 
 from zplly import __version__
+from zplly.auth import Scope, create_key_record, load_key_records, write_key_records
 from zplly.client import JobInfo, Scalar, ServerClient, ServerClientError
 from zplly.client_config import (
     default_client_config_path,
@@ -21,6 +23,7 @@ from zplly.client_config import (
 )
 from zplly.config import Config, PrinterConfig, load_config
 from zplly.errors import (
+    AuthConfigError,
     ClientConfigError,
     ConfigError,
     MediaProfileMissingError,
@@ -48,11 +51,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "doctor":
         return _doctor_command(args.config)
     if args.command == "calibrate":
-        return _calibrate_command(args.config, args.printer)
+        return _calibrate_command(args.config, args.printer, args.api_key)
     if args.command == "test-print":
-        return _test_print_command(args.config, args.printer, args.timeout)
+        return _test_print_command(args.config, args.printer, args.timeout, args.api_key)
     if args.command == "print":
         return _print_command(args)
+    if args.command == "apikey":
+        if args.apikey_command == "create":
+            return _apikey_create(args.config, args.name, args.scope)
+        if args.apikey_command == "list":
+            return _apikey_list(args.config)
+        if args.apikey_command == "revoke":
+            return _apikey_revoke(args.config, args.name)
     if args.command == "serve":
         return _serve(args.config)
 
@@ -87,6 +97,7 @@ def _build_parser() -> argparse.ArgumentParser:
         required=True,
         help="configured printer ID to calibrate",
     )
+    _add_api_key_argument(calibrate_parser)
 
     test_print_parser = subparsers.add_parser(
         "test-print",
@@ -103,6 +114,48 @@ def _build_parser() -> argparse.ArgumentParser:
         type=float,
         default=30.0,
         help="seconds to wait for the test job to finish (default: 30)",
+    )
+    _add_api_key_argument(test_print_parser)
+
+    apikey_parser = subparsers.add_parser(
+        "apikey",
+        help="create, list, or revoke API keys in the server config's key file",
+    )
+    apikey_subparsers = apikey_parser.add_subparsers(
+        dest="apikey_command",
+        required=True,
+    )
+    apikey_create_parser = apikey_subparsers.add_parser(
+        "create",
+        help="create an API key and print the token once",
+    )
+    _add_config_argument(apikey_create_parser)
+    apikey_create_parser.add_argument(
+        "--name",
+        required=True,
+        help="unique name for the key",
+    )
+    apikey_create_parser.add_argument(
+        "--scope",
+        action="append",
+        choices=[scope.value for scope in Scope],
+        required=True,
+        help="permission scope; repeatable (admin implies all scopes)",
+    )
+    apikey_list_parser = apikey_subparsers.add_parser(
+        "list",
+        help="list API key names and scopes",
+    )
+    _add_config_argument(apikey_list_parser)
+    apikey_revoke_parser = apikey_subparsers.add_parser(
+        "revoke",
+        help="remove an API key by name",
+    )
+    _add_config_argument(apikey_revoke_parser)
+    apikey_revoke_parser.add_argument(
+        "--name",
+        required=True,
+        help="name of the key to remove",
     )
 
     print_parser = subparsers.add_parser(
@@ -156,6 +209,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="optional client reference stored with the job",
     )
+    _add_api_key_argument(print_parser)
     print_parser.add_argument(
         "--wait",
         action="store_true",
@@ -177,6 +231,14 @@ def _add_config_argument(parser: argparse.ArgumentParser) -> None:
         type=Path,
         default=_DEFAULT_CONFIG_PATH,
         help="path to the TOML config file (default: ./zplly.toml)",
+    )
+
+
+def _add_api_key_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--api-key",
+        default=None,
+        help="API key (default: ZPLLY_API_KEY environment variable; print also uses client config)",
     )
 
 
@@ -306,14 +368,34 @@ def _require_cli_printer(config: Config, printer_id: str) -> PrinterConfig | Non
     return printer
 
 
-def _calibrate_command(config_path: Path, printer_id: str) -> int:
+def _resolve_api_key(
+    explicit: str | None,
+    fallback: str | None = None,
+) -> tuple[str | None, str | None]:
+    if explicit is not None:
+        if not explicit or any(char.isspace() for char in explicit):
+            return None, "--api-key must be a non-empty token without whitespace"
+        return explicit, None
+    env_key = os.environ.get("ZPLLY_API_KEY")
+    if env_key:
+        if any(char.isspace() for char in env_key):
+            return None, "ZPLLY_API_KEY must not contain whitespace"
+        return env_key, None
+    return fallback, None
+
+
+def _calibrate_command(config_path: Path, printer_id: str, api_key: str | None) -> int:
     config = _load_config_only(config_path)
     if config is None:
         return 1
     if _require_cli_printer(config, printer_id) is None:
         return 1
+    resolved_key, key_error = _resolve_api_key(api_key)
+    if key_error is not None:
+        print(f"error: {key_error}", file=sys.stderr)
+        return 1
 
-    client = ServerClient(_server_base_url(config))
+    client = ServerClient(_server_base_url(config), api_key=resolved_key)
     try:
         result = client.calibrate(printer_id)
     except ServerClientError as exc:
@@ -324,7 +406,12 @@ def _calibrate_command(config_path: Path, printer_id: str) -> int:
     return 0
 
 
-def _test_print_command(config_path: Path, printer_id: str, timeout: float) -> int:
+def _test_print_command(
+    config_path: Path,
+    printer_id: str,
+    timeout: float,
+    api_key: str | None,
+) -> int:
     config = _load_config_only(config_path)
     if config is None:
         return 1
@@ -333,8 +420,12 @@ def _test_print_command(config_path: Path, printer_id: str, timeout: float) -> i
     if timeout <= 0:
         print("error: --timeout must be greater than 0", file=sys.stderr)
         return 1
+    resolved_key, key_error = _resolve_api_key(api_key)
+    if key_error is not None:
+        print(f"error: {key_error}", file=sys.stderr)
+        return 1
 
-    client = ServerClient(_server_base_url(config))
+    client = ServerClient(_server_base_url(config), api_key=resolved_key)
     try:
         job = client.test_print(printer_id)
     except ServerClientError as exc:
@@ -430,7 +521,12 @@ def _print_command(args: argparse.Namespace) -> int:
     if data is None:
         return 1
 
-    client = ServerClient(server_url)
+    resolved_key, key_error = _resolve_api_key(args.api_key, client_config.api_key)
+    if key_error is not None:
+        print(f"error: {key_error}", file=sys.stderr)
+        return 1
+
+    client = ServerClient(server_url, api_key=resolved_key)
     try:
         job = client.submit_print(
             printer=printer,
@@ -533,6 +629,93 @@ def _parse_data_json(text: str, source: str) -> dict[str, Scalar] | None:
     return result
 
 
+def _apikey_create(config_path: Path, name: str, scope_names: Sequence[str]) -> int:
+    config = _load_config_only(config_path)
+    if config is None:
+        return 1
+
+    scopes: list[Scope] = []
+    try:
+        for scope_name in scope_names:
+            scopes.append(Scope(scope_name))
+    except ValueError:
+        print(f"error: unknown scope {scope_name!r}", file=sys.stderr)
+        return 1
+
+    try:
+        record, token = create_key_record(name, scopes)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    keys_file = config.auth.keys_file
+    try:
+        records = list(load_key_records(keys_file, missing_ok=True))
+    except AuthConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if any(existing.name == record.name for existing in records):
+        print(f"error: API key {record.name!r} already exists", file=sys.stderr)
+        return 1
+    records.append(record)
+
+    try:
+        write_key_records(keys_file, records)
+    except AuthConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    print(
+        f"created API key {record.name!r} with scopes: "
+        f"{', '.join(scope.value for scope in record.scopes)}"
+    )
+    print(f"key: {token}")
+    print(f"stored hash in {keys_file}; this is the only time the key will be shown")
+    print("restart zplly to load the new key")
+    return 0
+
+
+def _apikey_list(config_path: Path) -> int:
+    config = _load_config_only(config_path)
+    if config is None:
+        return 1
+    try:
+        records = load_key_records(config.auth.keys_file, missing_ok=True)
+    except AuthConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if not records:
+        print("no API keys configured")
+        return 0
+    for record in records:
+        scopes = ", ".join(scope.value for scope in record.scopes)
+        print(f"{record.name}: {scopes}")
+    return 0
+
+
+def _apikey_revoke(config_path: Path, name: str) -> int:
+    config = _load_config_only(config_path)
+    if config is None:
+        return 1
+    keys_file = config.auth.keys_file
+    try:
+        records = list(load_key_records(keys_file, missing_ok=True))
+    except AuthConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    remaining = [record for record in records if record.name != name]
+    if len(remaining) == len(records):
+        print(f"error: unknown API key {name!r}", file=sys.stderr)
+        return 1
+    try:
+        write_key_records(keys_file, remaining)
+    except AuthConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(f"revoked API key {name!r}; restart zplly to apply the change")
+    return 0
+
+
 async def _probe_printers(
     backend: UsbBackend,
     config: Config,
@@ -567,7 +750,11 @@ def _serve(config_path: Path) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     manager = PrintManager(config, templates, {"usb": UsbBackend()})
-    app = create_app(manager)
+    try:
+        app = create_app(manager)
+    except AuthConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     logger.info(
         "starting zplly on %s:%d with %d printer(s)",
         config.server.host,

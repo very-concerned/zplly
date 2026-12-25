@@ -55,6 +55,26 @@ class ServerClientTests(unittest.TestCase):
         self.assertEqual(result.printer, "shipping")
         self.assertEqual(result.bytes_written, 29)
         self.assertEqual(server.requests, [("POST", "/api/v1/printers/shipping/calibrate")])
+        self.assertEqual(server.authorization, [None])
+
+    def test_api_key_is_sent_as_bearer_header(self) -> None:
+        server = self.make_server(
+            {
+                ("POST", "/api/v1/print"): [(202, job_payload(status="queued"))],
+                ("GET", "/api/v1/jobs/job-1"): [(200, job_payload())],
+            }
+        )
+        client = ServerClient(
+            server.base_url,
+            api_key="zplly_secret_token",
+            timeout=2.0,
+        )
+        created = client.submit_print(printer="shipping", template="shipping", data={})
+        client.get_job(created.id)
+        self.assertEqual(
+            server.authorization,
+            ["Bearer zplly_secret_token", "Bearer zplly_secret_token"],
+        )
 
     def test_test_print_and_get_job(self) -> None:
         server = self.make_server(

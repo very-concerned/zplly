@@ -15,12 +15,14 @@ class StubHttpServer:
         }
         self.requests: list[tuple[str, str]] = []
         self.bodies: list[object] = []
+        self.authorization: list[str | None] = []
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
             def _respond(self) -> None:
                 key = (self.command, self.path)
                 stub.requests.append(key)
+                stub.authorization.append(self.headers.get("Authorization"))
                 content_length = self.headers.get("Content-Length")
                 body_bytes = b""
                 if content_length is not None:

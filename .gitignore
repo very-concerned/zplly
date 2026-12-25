@@ -7,4 +7,5 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+api_keys.toml
 .DS_Store
