@@ -89,3 +89,44 @@ class JobNotCancellableError(ZpllyError):
         self.job_id = job_id
         self.status = status
         super().__init__(f"job {job_id!r} cannot be cancelled in state {status!r}")
+
+
+class MediaProfileMissingError(ZpllyError):
+    """An operation needs a configured media profile for the printer."""
+
+    def __init__(self, printer_id: str) -> None:
+        self.printer_id = printer_id
+        super().__init__(
+            f"printer {printer_id!r} has no [printers.media] profile; configure media size, "
+            "resolution, and tracking first"
+        )
+
+
+class PrinterUnavailableError(ZpllyError):
+    """A printer command could not start because the printer is not usable."""
+
+    def __init__(self, printer_id: str, reason: str) -> None:
+        self.printer_id = printer_id
+        self.reason = reason
+        super().__init__(f"printer {printer_id!r} is unavailable: {reason}")
+
+
+class PrinterCommandFailedError(ZpllyError):
+    """A maintenance command failed while talking to the printer."""
+
+    def __init__(
+        self,
+        printer_id: str,
+        code: str,
+        reason: str,
+        *,
+        bytes_written: int = 0,
+    ) -> None:
+        self.printer_id = printer_id
+        self.code = code
+        self.bytes_written = bytes_written
+        if bytes_written > 0:
+            detail = f"{reason} after {bytes_written} byte(s); print state may be unknown"
+        else:
+            detail = reason
+        super().__init__(f"printer command for {printer_id!r} failed ({code}): {detail}")

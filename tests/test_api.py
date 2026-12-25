@@ -7,10 +7,12 @@ from fastapi.testclient import TestClient
 from httpx2 import Response
 
 from tests.fakes import FakeBackend
-from tests.helpers import make_config, make_printer, make_template
+from tests.helpers import make_config, make_media, make_printer, make_template
 from zplly.api.app import create_app
 from zplly.config import Config, QueueConfig
 from zplly.manager import PrintManager
+from zplly.media import build_calibration_zpl, build_test_label_zpl
+from zplly.printers.base import PrinterError, SendFailure
 from zplly.templates import Template
 
 
@@ -336,6 +338,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(printers[0]["device_path"], "/dev/fake-shipping")
         self.assertEqual(printers[0]["pending_jobs"], 0)
         self.assertIsNone(printers[0]["error"])
+        self.assertIsNone(printers[0]["media"])
         self.assertIsNotNone(printers[0]["last_seen_at"])
 
         missing_printer = client.get("/api/v1/printers/missing")
@@ -358,6 +361,109 @@ class ApiTests(unittest.TestCase):
         missing_template = client.get("/api/v1/templates/missing")
         self.assertEqual(missing_template.status_code, 404)
         self.assertEqual(error_code(object_body(missing_template)), "template_not_found")
+
+    def test_printer_media_and_maintenance_endpoints(self) -> None:
+        media = make_media()
+        printer_config = make_printer("shipping", media=media)
+        client = self.make_client(config=make_config(printer_config))
+
+        printer = object_body(client.get("/api/v1/printers/shipping"))
+        self.assertEqual(
+            printer["media"],
+            {
+                "tracking": "gap",
+                "width_mm": 50.8,
+                "height_mm": 25.4,
+                "dpmm": 8,
+                "gap_mm": 3.0,
+                "label_top_dots": 0,
+                "left_shift_dots": 0,
+            },
+        )
+
+        calibration_response = client.post("/api/v1/printers/shipping/calibrate")
+        self.assertEqual(calibration_response.status_code, 200)
+        calibration = object_body(calibration_response)
+        expected_calibration = build_calibration_zpl(printer_config)
+        self.assertEqual(calibration["printer"], "shipping")
+        self.assertEqual(calibration["bytes_written"], len(expected_calibration))
+        message = calibration["message"]
+        self.assertIsInstance(message, str)
+        assert isinstance(message, str)
+        self.assertIn("calibration", message)
+        self.assertEqual(len(self.backend.sent), 1)
+        self.assertEqual(self.backend.sent[0].data, expected_calibration)
+
+        test_response = client.post("/api/v1/printers/shipping/test-print")
+        self.assertEqual(test_response.status_code, 202)
+        created = object_body(test_response)
+        self.assertEqual(created["template"], "__test_print__")
+        self.assertEqual(created["status"], "queued")
+        job_id = created["id"]
+        assert isinstance(job_id, str)
+        completed = self.wait_for_job(client, job_id)
+        self.assertEqual(completed["status"], "completed")
+        self.assertEqual(len(self.backend.sent), 2)
+        self.assertEqual(
+            self.backend.sent[1].data,
+            build_test_label_zpl(printer_config),
+        )
+
+    def test_maintenance_requires_media_profile(self) -> None:
+        client = self.make_client()
+        for path in [
+            "/api/v1/printers/shipping/calibrate",
+            "/api/v1/printers/shipping/test-print",
+        ]:
+            with self.subTest(path=path):
+                response = client.post(path)
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(error_code(object_body(response)), "media_profile_missing")
+
+    def test_calibrate_offline_returns_503_and_test_print_queues(self) -> None:
+        self.backend.set_offline("shipping")
+        client = self.make_client(config=make_config(make_printer("shipping", media=make_media())))
+
+        calibrate = client.post("/api/v1/printers/shipping/calibrate")
+        self.assertEqual(calibrate.status_code, 503)
+        self.assertEqual(error_code(object_body(calibrate)), "printer_unavailable")
+
+        test_print = client.post("/api/v1/printers/shipping/test-print")
+        self.assertEqual(test_print.status_code, 202)
+        created = object_body(test_print)
+        self.assertEqual(created["blocked_reason"], "printer_offline")
+        job_id = created["id"]
+        assert isinstance(job_id, str)
+
+        self.backend.set_online("shipping")
+        self.wait_for_job(client, job_id)
+
+    def test_maintenance_unknown_printer_and_calibration_failure(self) -> None:
+        self.backend.set_online("shipping")
+        self.backend.queue_send_result(
+            "shipping",
+            SendFailure(
+                bytes_written=0,
+                error=PrinterError("device_busy", "printer is busy"),
+            ),
+        )
+        client = self.make_client(config=make_config(make_printer("shipping", media=make_media())))
+
+        unknown_calibrate = client.post("/api/v1/printers/missing/calibrate")
+        self.assertEqual(unknown_calibrate.status_code, 404)
+        self.assertEqual(error_code(object_body(unknown_calibrate)), "printer_not_found")
+        unknown_test = client.post("/api/v1/printers/missing/test-print")
+        self.assertEqual(unknown_test.status_code, 404)
+        self.assertEqual(error_code(object_body(unknown_test)), "printer_not_found")
+
+        failed = client.post("/api/v1/printers/shipping/calibrate")
+        self.assertEqual(failed.status_code, 502)
+        body = object_body(failed)
+        self.assertEqual(error_code(body), "printer_command_failed")
+        error_message = as_object(body["error"])["message"]
+        self.assertIsInstance(error_message, str)
+        assert isinstance(error_message, str)
+        self.assertIn("device_busy", error_message)
 
     def test_unknown_route_and_method_error_envelopes(self) -> None:
         client = self.make_client()

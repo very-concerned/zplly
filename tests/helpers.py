@@ -5,11 +5,40 @@ from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from zplly.config import Config, PrinterConfig, QueueConfig, ServerConfig, TemplatesConfig
+from zplly.config import (
+    Config,
+    MediaConfig,
+    MediaTracking,
+    PrinterConfig,
+    QueueConfig,
+    ServerConfig,
+    TemplatesConfig,
+)
 from zplly.jobs import JobStatus, JobView
 from zplly.manager import PrintManager
 from zplly.rendering import compile_zpl
 from zplly.templates import Template
+
+
+def make_media(
+    *,
+    tracking: MediaTracking = MediaTracking.GAP,
+    width_mm: float = 50.8,
+    height_mm: float = 25.4,
+    dpmm: int = 8,
+    gap_mm: float | None = 3.0,
+    label_top_dots: int | None = 0,
+    left_shift_dots: int | None = 0,
+) -> MediaConfig:
+    return MediaConfig(
+        tracking=tracking,
+        width_mm=width_mm,
+        height_mm=height_mm,
+        dpmm=dpmm,
+        gap_mm=gap_mm,
+        label_top_dots=label_top_dots,
+        left_shift_dots=left_shift_dots,
+    )
 
 
 def make_printer(
@@ -17,6 +46,7 @@ def make_printer(
     *,
     poll_interval_seconds: float = 0.01,
     write_timeout_seconds: float = 1.0,
+    media: MediaConfig | None = None,
 ) -> PrinterConfig:
     return PrinterConfig(
         id=printer_id,
@@ -28,6 +58,7 @@ def make_printer(
         usb_port=None,
         poll_interval_seconds=poll_interval_seconds,
         write_timeout_seconds=write_timeout_seconds,
+        media=media,
     )
 
 

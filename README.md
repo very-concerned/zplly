@@ -8,6 +8,9 @@ prints the result on a locally attached Zebra-compatible USB label printer.
 - Safe `${placeholder}` substitution inside ZPL field data.
 - Linux USB printing via the kernel `usblp` driver (`/dev/usb/lp*`).
 - Printer discovery by USB VID/PID/serial, not by unstable `lp0` numbering.
+- Optional per-printer media profile (label size, resolution, gap/mark/
+  continuous tracking, fine alignment offsets) with calibration and built-in
+  test-print commands.
 - In-memory FIFO queue per printer; jobs wait while the printer is off or
   unplugged and resume when it comes back.
 - REST API, interactive Swagger docs, and `zplly doctor` diagnostics.
@@ -52,11 +55,44 @@ serial = "YOUR_PRINTER_SERIAL"       # strongly recommended
 # usb_port = "3-4"            # optional disambiguator/fallback
 poll_interval_seconds = 2.0
 write_timeout_seconds = 30.0
+
+[printers.media]
+tracking = "gap"              # gap | mark | continuous
+width_mm = 50.8               # 2 inch
+height_mm = 25.4              # 1 inch
+dpmm = 8                      # 203 dpi = 8 dots/mm
+# gap_mm = 3.0                # optional descriptive metadata
+label_top_dots = 0            # optional; ^LT range -120..120
+left_shift_dots = 0           # optional; ^LS sign/range -9999..9999
 ```
 
 Queue limits and retention default to the values in `zplly.toml`; unknown keys
 and invalid values fail startup. Printers and templates are file-managed and
 read-only through the API for now.
+
+### Media profile and alignment
+
+`[printers.media]` is optional for ordinary printing, but `calibrate` and
+`test-print` require it. It describes the stock currently loaded in that
+printer; it does not rewrite template ZPL. Values:
+
+- `tracking`: `gap` (web/gap sensor, `^MNY`), `mark` (`^MNM`), or `continuous`
+  (`^MNN`).
+- `width_mm` / `height_mm`: physical label size, not including the gap.
+- `dpmm`: printhead resolution in dots per millimetre (203 dpi = 8, 300 dpi = 12).
+- `label_top_dots` / `left_shift_dots`: optional fine alignment. These use the
+  ZPL command signs: positive `label_top_dots` moves content down (`^LT`),
+  positive `left_shift_dots` shifts content left (`^LS`). If omitted,
+  calibration leaves the printer's existing values alone.
+- `gap_mm`: optional descriptive metadata for the stock (not sent to the
+  printer).
+
+`zplly calibrate` applies the profile's print width, tracking, optional
+alignment commands, and label length for continuous media; runs `~JC` media
+calibration; and saves the settings with `^JUS`. Calibration feeds 1–4 blank
+labels, so wait for it to finish before printing. `zplly test-print` renders a
+built-in test label sized to the profile (including a `Chars: ^~_\` escaping
+check) and waits for the resulting job to finish.
 
 ### Finding USB identity and permissions
 
@@ -115,14 +151,25 @@ Templates are validated at startup; invalid templates fail fast.
 uv run zplly validate-config --config zplly.toml
 uv run zplly doctor --config zplly.toml
 uv run zplly serve --config zplly.toml
+
+# With the server running (in another terminal):
+uv run zplly calibrate --config zplly.toml --printer shipping
+# Wait for calibration to finish feeding labels, then:
+uv run zplly test-print --config zplly.toml --printer shipping
 ```
 
-- `doctor` checks configuration/templates, lists visible `usblp` devices, and
-  probes each configured printer without printing. It exits non-zero if the
-  config is invalid or any configured printer is not online.
+- `doctor` checks configuration/templates, lists visible `usblp` devices with
+  the configured media profile, and probes each configured printer without
+  printing. It exits non-zero if the config is invalid or any configured
+  printer is not online.
 - `serve` starts a single Uvicorn process. Do **not** run multiple workers or
   instances: the job queue is in memory and multiple processes would race for
   the same printer.
+- `calibrate` and `test-print` are clients of the running server (using the
+  host/port from the config); the server owns the printer so commands are
+  serialized with print jobs. `test-print` accepts `--timeout SECONDS`
+  (default 30) for waiting on completion; an offline printer leaves the job
+  queued, and the CLI reports the timeout.
 - Interactive API docs: <http://127.0.0.1:8000/docs> (and
   `/openapi.json`). Swagger UI loads its own static assets from a CDN; that is
   the only external request, made by the browser. The service itself makes no
@@ -162,8 +209,10 @@ All application endpoints are under `/api/v1`. Errors use
 | `GET` | `/api/v1/jobs` | Recent jobs; filters `printer`, `status`; `limit` 1–500 (default 100). |
 | `GET` | `/api/v1/jobs/{id}` | Job status and error details. |
 | `DELETE` | `/api/v1/jobs/{id}` | Cancel a job while it is still `queued`. |
-| `GET` | `/api/v1/printers` | Configured printers with online/offline/error state and queue depth. |
+| `GET` | `/api/v1/printers` | Configured printers with online/offline/error state, queue depth, and media profile. |
 | `GET` | `/api/v1/printers/{id}` | One printer. |
+| `POST` | `/api/v1/printers/{id}/calibrate` | Apply the media profile and run media calibration (feeds labels). |
+| `POST` | `/api/v1/printers/{id}/test-print` | Enqueue a built-in test label sized to the media profile (`202`). |
 | `GET` | `/api/v1/templates` | Template summaries and placeholder names. |
 | `GET` | `/api/v1/templates/{id}` | Template details including source ZPL. |
 
@@ -224,15 +273,23 @@ dropped.
 ### Common errors
 
 - `404`: `printer_not_found`, `template_not_found`, `job_not_found`
-- `409`: `job_not_cancellable`
+- `409`: `job_not_cancellable`, `media_profile_missing`
 - `413`: `request_too_large` (HTTP body limit), `rendered_zpl_too_large`
 - `422`: `validation_error`, `missing_value`, `invalid_value`
 - `429`: `queue_full`
+- `502`: `printer_command_failed`
+- `503`: `printer_unavailable`
+
+Test-print jobs use the reserved template name `__test_print__`. Calibration is
+not a job: it runs only when the printer is online and does not feed into job
+history.
 
 ## Security and current scope
 
 - The server binds to `127.0.0.1` by default and has **no authentication yet**.
-  Do not expose it publicly until API keys are implemented.
+  Do not expose it publicly until API keys are implemented. Calibration and
+  test-print endpoints perform physical actions and will require an admin
+  scope once API keys exist.
 - Request bodies, rendered ZPL, queue sizes, and retained job counts are
   bounded. Labels and job data are not written to logs.
 - Template/printer CRUD, web UI, preview, network printers, and API keys are

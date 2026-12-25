@@ -5,7 +5,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from zplly.config import load_config
+from zplly.config import MediaTracking, load_config
 from zplly.errors import ConfigError
 
 
@@ -32,6 +32,37 @@ class ConfigTests(unittest.TestCase):
             {extra}
             """
         )
+
+    def config_with_media(self, media_lines: list[str]) -> str:
+        return (
+            textwrap.dedent(
+                """
+            [[printers]]
+            id = "shipping"
+            backend = "usb"
+            vendor_id = 0x0a5f
+            product_id = 0x0084
+
+            [printers.media]
+            """
+            )
+            + "\n".join(media_lines)
+            + "\n"
+        )
+
+    def media_lines(self, **overrides: str | None) -> list[str]:
+        fields: dict[str, str] = {
+            "tracking": 'tracking = "gap"',
+            "width_mm": "width_mm = 50.8",
+            "height_mm": "height_mm = 25.4",
+            "dpmm": "dpmm = 8",
+        }
+        for key, value in overrides.items():
+            if value is None:
+                fields.pop(key, None)
+            else:
+                fields[key] = f"{key} = {value}"
+        return list(fields.values())
 
     def assert_config_error(self, content: str, expected: str) -> ConfigError:
         path = self.write_config(content)
@@ -115,6 +146,121 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(printer.name, "shipping")
         self.assertIsNone(printer.serial)
         self.assertIsNone(printer.usb_port)
+        self.assertIsNone(printer.media)
+
+    def test_printer_media_profile(self) -> None:
+        path = self.write_config(
+            self.config_with_media(
+                [
+                    'tracking = "gap"',
+                    "width_mm = 50.8",
+                    "height_mm = 25.4",
+                    "dpmm = 8",
+                    "gap_mm = 3.0",
+                    "label_top_dots = 0",
+                    "left_shift_dots = 0",
+                ]
+            )
+        )
+        media = load_config(path).printers[0].media
+        self.assertIsNotNone(media)
+        assert media is not None
+        self.assertIs(media.tracking, MediaTracking.GAP)
+        self.assertEqual(media.width_mm, 50.8)
+        self.assertEqual(media.height_mm, 25.4)
+        self.assertEqual(media.dpmm, 8)
+        self.assertEqual(media.gap_mm, 3.0)
+        self.assertEqual(media.label_top_dots, 0)
+        self.assertEqual(media.left_shift_dots, 0)
+
+    def test_printer_media_profile_minimal(self) -> None:
+        path = self.write_config(self.config_with_media(self.media_lines()))
+        media = load_config(path).printers[0].media
+        assert media is not None
+        self.assertIs(media.tracking, MediaTracking.GAP)
+        self.assertIsNone(media.gap_mm)
+        self.assertIsNone(media.label_top_dots)
+        self.assertIsNone(media.left_shift_dots)
+
+    def test_printer_media_tracking_variants(self) -> None:
+        for tracking, expected in [
+            ("gap", MediaTracking.GAP),
+            ("mark", MediaTracking.MARK),
+            ("continuous", MediaTracking.CONTINUOUS),
+        ]:
+            with self.subTest(tracking=tracking):
+                path = self.write_config(
+                    self.config_with_media(self.media_lines(tracking=f'"{tracking}"'))
+                )
+                media = load_config(path).printers[0].media
+                assert media is not None
+                self.assertIs(media.tracking, expected)
+
+    def test_printer_media_profile_validation(self) -> None:
+        cases: list[tuple[str, dict[str, str | None], str]] = [
+            ("missing tracking", {"tracking": None}, ".tracking: missing required key"),
+            ("missing width", {"width_mm": None}, ".width_mm: missing required key"),
+            ("missing height", {"height_mm": None}, ".height_mm: missing required key"),
+            ("missing dpmm", {"dpmm": None}, ".dpmm: missing required key"),
+            (
+                "invalid tracking",
+                {"tracking": '"web"'},
+                ".tracking: expected one of 'gap', 'mark', or 'continuous'",
+            ),
+            ("width zero", {"width_mm": "0"}, ".width_mm: must be a finite number greater than 0"),
+            (
+                "width negative",
+                {"width_mm": "-50"},
+                ".width_mm: must be a finite number greater than 0",
+            ),
+            ("width string", {"width_mm": '"50"'}, ".width_mm: expected a number"),
+            ("height inf", {"height_mm": "inf"}, ".height_mm: must be a finite number"),
+            (
+                "dpmm zero",
+                {"dpmm": "0"},
+                ".dpmm: must be at least 1",
+            ),
+            ("dpmm too large", {"dpmm": "65"}, ".dpmm: must be at most 64"),
+            ("dpmm string", {"dpmm": '"8"'}, ".dpmm: expected an integer"),
+            (
+                "gap negative",
+                {"gap_mm": "-1"},
+                ".gap_mm: must be a finite number greater than or equal to 0",
+            ),
+            ("gap string", {"gap_mm": '"3"'}, ".gap_mm: expected a number"),
+            (
+                "label top too low",
+                {"label_top_dots": "-121"},
+                ".label_top_dots: must be at least -120",
+            ),
+            (
+                "label top too high",
+                {"label_top_dots": "121"},
+                ".label_top_dots: must be at most 120",
+            ),
+            (
+                "left shift too low",
+                {"left_shift_dots": "-10000"},
+                ".left_shift_dots: must be at least -9999",
+            ),
+            (
+                "left shift too high",
+                {"left_shift_dots": "10000"},
+                ".left_shift_dots: must be at most 9999",
+            ),
+            ("unknown media key", {"bogus": "1"}, "unknown key"),
+        ]
+        for name, overrides, expected in cases:
+            with self.subTest(case=name):
+                content = self.config_with_media(self.media_lines(**overrides))
+                self.assert_config_error(content, expected)
+
+    def test_printer_media_must_be_a_table(self) -> None:
+        content = self.minimal_printer().replace(
+            "product_id = 0x0084",
+            'product_id = 0x0084\nmedia = "gap"',
+        )
+        self.assert_config_error(content, "printers[0].media: expected a table")
 
     def test_usb_port_accepts_nested_hub_path(self) -> None:
         path = self.write_config(self.minimal_printer('usb_port = "1-1.4"'))

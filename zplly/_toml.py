@@ -78,10 +78,21 @@ def expect_int(
     return value
 
 
-def expect_positive_float(value: object, path: str) -> float:
+def _expect_number(value: object, path: str) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise TomlValueError(f"{path}: expected a number")
-    number = float(value)
+    return float(value)
+
+
+def expect_positive_float(value: object, path: str) -> float:
+    number = _expect_number(value, path)
     if not math.isfinite(number) or number <= 0:
         raise TomlValueError(f"{path}: must be a finite number greater than 0")
+    return number
+
+
+def expect_nonnegative_float(value: object, path: str) -> float:
+    number = _expect_number(value, path)
+    if not math.isfinite(number) or number < 0:
+        raise TomlValueError(f"{path}: must be a finite number greater than or equal to 0")
     return number

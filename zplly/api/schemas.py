@@ -7,8 +7,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from zplly.config import MediaConfig, MediaTracking
 from zplly.jobs import BlockedReason, JobStatus, JobView
-from zplly.manager import PrinterView
+from zplly.manager import CalibrationResult, PrinterView
 from zplly.printers.base import PrinterStatus
 from zplly.templates import Template
 
@@ -73,6 +74,28 @@ class JobResponse(BaseModel):
         )
 
 
+class MediaResponse(BaseModel):
+    tracking: MediaTracking
+    width_mm: float
+    height_mm: float
+    dpmm: int
+    gap_mm: float | None
+    label_top_dots: int | None
+    left_shift_dots: int | None
+
+    @classmethod
+    def from_config(cls, media: MediaConfig) -> MediaResponse:
+        return cls(
+            tracking=media.tracking,
+            width_mm=media.width_mm,
+            height_mm=media.height_mm,
+            dpmm=media.dpmm,
+            gap_mm=media.gap_mm,
+            label_top_dots=media.label_top_dots,
+            left_shift_dots=media.left_shift_dots,
+        )
+
+
 class PrinterResponse(BaseModel):
     id: str
     name: str
@@ -81,6 +104,7 @@ class PrinterResponse(BaseModel):
     pending_jobs: int
     last_seen_at: datetime | None
     error: ErrorDetail | None
+    media: MediaResponse | None
 
     @classmethod
     def from_view(cls, view: PrinterView) -> PrinterResponse:
@@ -96,6 +120,21 @@ class PrinterResponse(BaseModel):
                 if view.error is None
                 else ErrorDetail(code=view.error.code, message=view.error.message)
             ),
+            media=(None if view.media is None else MediaResponse.from_config(view.media)),
+        )
+
+
+class CalibrationResponse(BaseModel):
+    printer: str
+    bytes_written: int
+    message: str
+
+    @classmethod
+    def from_result(cls, result: CalibrationResult) -> CalibrationResponse:
+        return cls(
+            printer=result.printer_id,
+            bytes_written=result.bytes_written,
+            message=result.message,
         )
 
 

@@ -10,8 +10,11 @@ from zplly.errors import (
     InvalidFieldValueError,
     JobNotCancellableError,
     JobNotFoundError,
+    MediaProfileMissingError,
     MissingFieldValueError,
+    PrinterCommandFailedError,
     PrinterNotFoundError,
+    PrinterUnavailableError,
     QueueFullError,
     RenderedTooLargeError,
     TemplateNotFoundError,
@@ -55,4 +58,10 @@ def map_domain_error(exc: ZpllyError) -> tuple[int, str, str]:
         return 404, "job_not_found", str(exc)
     if isinstance(exc, JobNotCancellableError):
         return 409, "job_not_cancellable", str(exc)
+    if isinstance(exc, MediaProfileMissingError):
+        return 409, "media_profile_missing", str(exc)
+    if isinstance(exc, PrinterUnavailableError):
+        return 503, "printer_unavailable", str(exc)
+    if isinstance(exc, PrinterCommandFailedError):
+        return 502, "printer_command_failed", str(exc)
     return 500, "internal_error", "An unexpected error occurred"

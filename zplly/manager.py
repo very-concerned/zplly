@@ -6,14 +6,17 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
 
-from zplly.config import Config, PrinterConfig
+from zplly.config import Config, MediaConfig, PrinterConfig
 from zplly.errors import (
+    PrinterCommandFailedError,
     PrinterNotFoundError,
+    PrinterUnavailableError,
     QueueFullError,
+    RenderedTooLargeError,
     TemplateNotFoundError,
 )
 from zplly.jobs import (
@@ -27,8 +30,10 @@ from zplly.jobs import (
     make_job_view,
     utc_now,
 )
+from zplly.media import build_calibration_zpl, build_test_label_zpl
 from zplly.printers.base import (
     Device,
+    DeviceProbe,
     PrinterBackend,
     PrinterError,
     PrinterStatus,
@@ -40,6 +45,7 @@ from zplly.rendering import render_zpl
 from zplly.templates import Template
 
 logger = logging.getLogger(__name__)
+TEST_PRINT_TEMPLATE_ID = "__test_print__"
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +59,16 @@ class PrinterView:
     pending_jobs: int
     last_seen_at: datetime | None
     error: PrinterError | None
+    media: MediaConfig | None
+
+
+@dataclass(frozen=True, slots=True)
+class CalibrationResult:
+    """Result of sending a media calibration/setup payload to a printer."""
+
+    printer_id: str
+    bytes_written: int
+    message: str
 
 
 @dataclass(slots=True)
@@ -64,6 +80,50 @@ class _PrinterRuntime:
     error: PrinterError | None = None
     last_seen_at: datetime | None = None
     updated_at: datetime | None = None
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+def _apply_probe(runtime: _PrinterRuntime, probe: DeviceProbe, now: datetime) -> None:
+    if probe.status is PrinterStatus.ONLINE and probe.device is not None:
+        status = PrinterStatus.ONLINE
+        device: Device | None = probe.device
+        error: PrinterError | None = None
+    else:
+        device = None
+        if probe.status is PrinterStatus.ONLINE:
+            status = PrinterStatus.ERROR
+            error = PrinterError(
+                code="invalid_backend_response",
+                message="backend reported online without a device",
+            )
+        else:
+            status = probe.status
+            error = probe.error or PrinterError(
+                code="unknown_error",
+                message="backend did not provide an error reason",
+            )
+
+    previous = (runtime.status, runtime.device, runtime.error)
+    runtime.status = status
+    runtime.device = device
+    runtime.error = error
+    runtime.updated_at = now
+    if status is PrinterStatus.ONLINE:
+        runtime.last_seen_at = now
+
+    if previous == (status, device, error):
+        return
+    printer_id = runtime.config.id
+    if error is None:
+        logger.info("printer %s is online", printer_id)
+    else:
+        logger.warning(
+            "printer %s is %s: %s (%s)",
+            printer_id,
+            status.value,
+            error.message,
+            error.code,
+        )
 
 
 class _PrinterWorker:
@@ -126,19 +186,23 @@ class _PrinterWorker:
             await self._wait_while_idle()
             return
 
-        await self._probe_and_update()
-        if self._stop.is_set():
-            return
-
         runtime = self._runtime
-        if runtime.status is not PrinterStatus.ONLINE or runtime.device is None:
-            await self._sleep_or_stop(runtime.config.poll_interval_seconds)
-            return
+        should_wait = False
+        async with runtime.lock:
+            if self._stop.is_set():
+                return
+            await self._probe_and_update()
+            if self._stop.is_set():
+                return
+            if runtime.status is not PrinterStatus.ONLINE or runtime.device is None:
+                should_wait = True
+            else:
+                job = self._store.claim_next(self.printer_id)
+                if job is not None:
+                    should_wait = await self._send_job(job, runtime.device)
 
-        job = self._store.claim_next(self.printer_id)
-        if job is None:
-            return
-        await self._send_job(job, runtime.device)
+        if should_wait and not self._stop.is_set():
+            await self._sleep_or_stop(runtime.config.poll_interval_seconds)
 
     async def _wait_while_idle(self) -> None:
         self._wake.clear()
@@ -172,49 +236,10 @@ class _PrinterWorker:
                 "probe_failed",
                 f"printer backend probe failed: {type(exc).__name__}",
             )
+        _apply_probe(self._runtime, probe, self._clock())
 
-        runtime = self._runtime
-        now = self._clock()
-        if probe.status is PrinterStatus.ONLINE and probe.device is not None:
-            status = PrinterStatus.ONLINE
-            device: Device | None = probe.device
-            error: PrinterError | None = None
-        else:
-            device = None
-            if probe.status is PrinterStatus.ONLINE:
-                status = PrinterStatus.ERROR
-                error = PrinterError(
-                    code="invalid_backend_response",
-                    message="backend reported online without a device",
-                )
-            else:
-                status = probe.status
-                error = probe.error or PrinterError(
-                    code="unknown_error",
-                    message="backend did not provide an error reason",
-                )
-
-        changed = runtime.status is not status or runtime.device != device or runtime.error != error
-        runtime.status = status
-        runtime.device = device
-        runtime.error = error
-        runtime.updated_at = now
-        if status is PrinterStatus.ONLINE:
-            runtime.last_seen_at = now
-
-        if changed:
-            if error is None:
-                logger.info("printer %s is online", self.printer_id)
-            else:
-                logger.warning(
-                    "printer %s is %s: %s (%s)",
-                    self.printer_id,
-                    status.value,
-                    error.message,
-                    error.code,
-                )
-
-    async def _send_job(self, job: Job, device: Device) -> None:
+    async def _send_job(self, job: Job, device: Device) -> bool:
+        """Send a job and return True when the worker should delay before retrying."""
         assert job.zpl is not None
         try:
             result: SendResult = await self._runtime.backend.send(
@@ -237,7 +262,7 @@ class _PrinterWorker:
                 bytes_written=0,
                 error=JobError(code=error.code, message=error.message),
             )
-            return
+            return False
 
         if isinstance(result, SendSuccess):
             if result.bytes_written != job.total_bytes:
@@ -252,10 +277,10 @@ class _PrinterWorker:
                     bytes_written=result.bytes_written,
                     error=JobError(code=error.code, message=error.message),
                 )
-                return
+                return False
             self._store.complete(job.id, bytes_written=result.bytes_written)
             logger.info("job %s completed on printer %s", job.id, self.printer_id)
-            return
+            return False
 
         failure = result
         if failure.bytes_written <= 0:
@@ -268,8 +293,7 @@ class _PrinterWorker:
                 self.printer_id,
                 failure.error.code,
             )
-            await self._sleep_or_stop(self._runtime.config.poll_interval_seconds)
-            return
+            return True
 
         self._record_error(failure.error)
         self._store.mark_unknown(
@@ -284,6 +308,7 @@ class _PrinterWorker:
             failure.bytes_written,
             failure.error.code,
         )
+        return False
 
     def _record_error(self, error: PrinterError) -> None:
         runtime = self._runtime
@@ -363,33 +388,98 @@ class PrintManager:
         if template is None:
             raise TemplateNotFoundError(template_id)
 
-        queue_config = self.config.queue
         zpl = render_zpl(
             template.compiled,
             data,
-            max_bytes=queue_config.max_zpl_bytes,
+            max_bytes=self.config.queue.max_zpl_bytes,
         )
-
-        if self._store.pending_total >= queue_config.max_pending_total:
-            raise QueueFullError(
-                f"queue is full: {queue_config.max_pending_total} pending jobs "
-                "(total limit reached)"
-            )
-        printer_pending = self._store.pending_for(printer_id)
-        if printer_pending >= queue_config.max_pending_per_printer:
-            raise QueueFullError(
-                f"queue for printer {printer_id!r} is full: "
-                f"{queue_config.max_pending_per_printer} pending jobs"
-            )
-
-        job = self._store.create_job(
+        return self._enqueue_job(
             printer_id=printer_id,
             template_id=template_id,
             reference=reference,
             zpl=zpl,
         )
-        self._workers[printer_id].notify()
-        return self._view_job(job)
+
+    def submit_test_print(self, printer_id: str) -> JobView:
+        """Enqueue a generated test label using the printer's media profile."""
+        runtime = self._runtimes.get(printer_id)
+        if runtime is None:
+            raise PrinterNotFoundError(printer_id)
+        zpl = build_test_label_zpl(runtime.config)
+        max_bytes = self.config.queue.max_zpl_bytes
+        if len(zpl) > max_bytes:
+            raise RenderedTooLargeError(len(zpl), max_bytes)
+        return self._enqueue_job(
+            printer_id=printer_id,
+            template_id=TEST_PRINT_TEMPLATE_ID,
+            reference=None,
+            zpl=zpl,
+        )
+
+    async def calibrate_printer(self, printer_id: str) -> CalibrationResult:
+        """Apply the media profile and calibrate the printer's media sensors."""
+        runtime = self._runtimes.get(printer_id)
+        if runtime is None:
+            raise PrinterNotFoundError(printer_id)
+        zpl = build_calibration_zpl(runtime.config)
+
+        async with runtime.lock:
+            try:
+                probe = await runtime.backend.probe(runtime.config)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                raise PrinterUnavailableError(
+                    printer_id,
+                    f"backend probe failed ({type(exc).__name__})",
+                ) from exc
+
+            _apply_probe(runtime, probe, self._clock())
+            if probe.status is not PrinterStatus.ONLINE or probe.device is None:
+                reason = (
+                    probe.error.message if probe.error is not None else "no matching printer device"
+                )
+                raise PrinterUnavailableError(printer_id, reason)
+
+            try:
+                result: SendResult = await runtime.backend.send(
+                    runtime.config,
+                    probe.device,
+                    zpl,
+                    timeout=runtime.config.write_timeout_seconds,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                raise PrinterCommandFailedError(
+                    printer_id,
+                    "internal_error",
+                    f"unexpected printer backend error ({type(exc).__name__})",
+                ) from exc
+
+        if isinstance(result, SendSuccess):
+            if result.bytes_written == len(zpl):
+                return CalibrationResult(
+                    printer_id=printer_id,
+                    bytes_written=result.bytes_written,
+                    message=(
+                        "media calibration sent; the printer feeds 1-4 labels "
+                        "before it is ready for printing"
+                    ),
+                )
+            raise PrinterCommandFailedError(
+                printer_id,
+                "invalid_write_count",
+                f"backend reported {result.bytes_written} of {len(zpl)} bytes written",
+                bytes_written=result.bytes_written,
+            )
+
+        raise PrinterCommandFailedError(
+            printer_id,
+            result.error.code,
+            result.error.message,
+            bytes_written=max(0, result.bytes_written),
+        )
 
     def get_job(self, job_id: str) -> JobView | None:
         job = self._store.get(job_id)
@@ -416,6 +506,36 @@ class PrintManager:
         runtime = self._runtimes.get(printer_id)
         return None if runtime is None else self._printer_view(runtime)
 
+    def _enqueue_job(
+        self,
+        *,
+        printer_id: str,
+        template_id: str,
+        reference: str | None,
+        zpl: bytes,
+    ) -> JobView:
+        queue_config = self.config.queue
+        if self._store.pending_total >= queue_config.max_pending_total:
+            raise QueueFullError(
+                f"queue is full: {queue_config.max_pending_total} pending jobs "
+                "(total limit reached)"
+            )
+        printer_pending = self._store.pending_for(printer_id)
+        if printer_pending >= queue_config.max_pending_per_printer:
+            raise QueueFullError(
+                f"queue for printer {printer_id!r} is full: "
+                f"{queue_config.max_pending_per_printer} pending jobs"
+            )
+
+        job = self._store.create_job(
+            printer_id=printer_id,
+            template_id=template_id,
+            reference=reference,
+            zpl=zpl,
+        )
+        self._workers[printer_id].notify()
+        return self._view_job(job)
+
     def _view_job(self, job: Job) -> JobView:
         reason: BlockedReason | None = None
         if job.status is JobStatus.QUEUED:
@@ -435,4 +555,5 @@ class PrintManager:
             pending_jobs=self._store.pending_for(runtime.config.id),
             last_seen_at=runtime.last_seen_at,
             error=runtime.error,
+            media=runtime.config.media,
         )

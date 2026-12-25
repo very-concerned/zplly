@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import tomllib
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Literal
 
@@ -13,6 +14,7 @@ from zplly._toml import (
     expect_id,
     expect_int,
     expect_nonempty_str,
+    expect_nonnegative_float,
     expect_positive_float,
     expect_table,
     reject_unknown_keys,
@@ -46,6 +48,18 @@ _PRINTER_KEYS = frozenset(
         "usb_port",
         "poll_interval_seconds",
         "write_timeout_seconds",
+        "media",
+    }
+)
+_MEDIA_KEYS = frozenset(
+    {
+        "tracking",
+        "width_mm",
+        "height_mm",
+        "dpmm",
+        "gap_mm",
+        "label_top_dots",
+        "left_shift_dots",
     }
 )
 _USB_PORT_PATTERN = re.compile(r"[0-9]+-[0-9]+(?:\.[0-9]+)*")
@@ -73,6 +87,25 @@ class QueueConfig:
     retention_seconds: float = 3600.0
 
 
+class MediaTracking(StrEnum):
+    GAP = "gap"
+    MARK = "mark"
+    CONTINUOUS = "continuous"
+
+
+@dataclass(frozen=True, slots=True)
+class MediaConfig:
+    """Loaded media and optional fine-alignment settings for one printer."""
+
+    tracking: MediaTracking
+    width_mm: float
+    height_mm: float
+    dpmm: int
+    gap_mm: float | None = None
+    label_top_dots: int | None = None
+    left_shift_dots: int | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class PrinterConfig:
     id: str
@@ -84,6 +117,7 @@ class PrinterConfig:
     usb_port: str | None
     poll_interval_seconds: float
     write_timeout_seconds: float
+    media: MediaConfig | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,6 +302,7 @@ def _parse_printers(root: dict[str, object]) -> tuple[PrinterConfig, ...]:
         write_timeout_seconds = expect_positive_float(
             table.get("write_timeout_seconds", 30.0), f"{path}.write_timeout_seconds"
         )
+        media = _parse_media(table, path) if "media" in table else None
 
         printers.append(
             PrinterConfig(
@@ -280,7 +315,58 @@ def _parse_printers(root: dict[str, object]) -> tuple[PrinterConfig, ...]:
                 usb_port=usb_port,
                 poll_interval_seconds=poll_interval_seconds,
                 write_timeout_seconds=write_timeout_seconds,
+                media=media,
             )
         )
 
     return tuple(printers)
+
+
+def _parse_media(printer_table: dict[str, object], printer_path: str) -> MediaConfig:
+    path = f"{printer_path}.media"
+    table = expect_table(printer_table["media"], path)
+    reject_unknown_keys(table, _MEDIA_KEYS, path)
+
+    tracking_text = expect_nonempty_str(require_key(table, "tracking", path), f"{path}.tracking")
+    try:
+        tracking = MediaTracking(tracking_text)
+    except ValueError as exc:
+        raise TomlValueError(
+            f"{path}.tracking: expected one of 'gap', 'mark', or 'continuous'"
+        ) from exc
+
+    width_mm = expect_positive_float(require_key(table, "width_mm", path), f"{path}.width_mm")
+    height_mm = expect_positive_float(require_key(table, "height_mm", path), f"{path}.height_mm")
+    dpmm = expect_int(require_key(table, "dpmm", path), f"{path}.dpmm", minimum=1, maximum=64)
+
+    gap_mm: float | None = None
+    if "gap_mm" in table:
+        gap_mm = expect_nonnegative_float(table["gap_mm"], f"{path}.gap_mm")
+
+    label_top_dots: int | None = None
+    if "label_top_dots" in table:
+        label_top_dots = expect_int(
+            table["label_top_dots"],
+            f"{path}.label_top_dots",
+            minimum=-120,
+            maximum=120,
+        )
+
+    left_shift_dots: int | None = None
+    if "left_shift_dots" in table:
+        left_shift_dots = expect_int(
+            table["left_shift_dots"],
+            f"{path}.left_shift_dots",
+            minimum=-9999,
+            maximum=9999,
+        )
+
+    return MediaConfig(
+        tracking=tracking,
+        width_mm=width_mm,
+        height_mm=height_mm,
+        dpmm=dpmm,
+        gap_mm=gap_mm,
+        label_top_dots=label_top_dots,
+        left_shift_dots=left_shift_dots,
+    )

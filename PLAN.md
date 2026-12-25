@@ -27,6 +27,10 @@ queue instead of network printers and on-disk job history.
 - Hold jobs while the printer is off or unplugged and resume when it returns.
 - REST API for printing, printer status, job status, cancellation, and
   read-only listing of templates.
+- Optional per-printer media profile (label size, resolution, tracking, fine
+  alignment) with explicit calibration and built-in test-print commands.
+  Calibration applies the profile, runs `~JC`, and saves settings; maintenance
+  commands are serialized with print jobs by the server.
 - Type-checked with `ty`, formatted/linted with `ruff`, developed with
   `mise`/`uv`.
 - A pure-Python project wheel with no native code of our own. Direct runtime
@@ -358,8 +362,10 @@ makes no outbound requests.
 | `GET` | `/api/v1/jobs` | List recent jobs, optionally filtered by printer/status, bounded by `limit`. |
 | `GET` | `/api/v1/jobs/{id}` | Job status and error details. |
 | `DELETE` | `/api/v1/jobs/{id}` | Cancel a job if it is still `queued`. |
-| `GET` | `/api/v1/printers` | Configured printers with online/error state, queue depth, last seen. |
+| `GET` | `/api/v1/printers` | Configured printers with online/error state, queue depth, last seen, media profile. |
 | `GET` | `/api/v1/printers/{id}` | Details for one printer. |
+| `POST` | `/api/v1/printers/{id}/calibrate` | Apply media profile and run media calibration (feeds labels; exclusive with print jobs). |
+| `POST` | `/api/v1/printers/{id}/test-print` | Enqueue a generated test label sized to the media profile (`template` is `__test_print__`). |
 | `GET` | `/api/v1/templates` | List available templates (metadata only). |
 | `GET` | `/api/v1/templates/{id}` | One template's metadata and source, for inspection. |
 
@@ -384,8 +390,10 @@ Job responses expose metadata and progress (`bytes_total`, `bytes_written`)
 but not the rendered ZPL.
 
 Status codes: `404` unknown printer/template/job, `409` cancellation of a job
-that is already in progress/terminal, `413` oversized request/rendering, `422`
-invalid input or missing placeholder values, `429` queue full.
+that is already in progress/terminal or a missing media profile, `413`
+oversized request/rendering, `422` invalid input or missing placeholder values,
+`429` queue full, `502` printer command failure, `503` printer unavailable for
+calibration.
 
 ### Authentication boundary (next phase)
 
@@ -433,12 +441,24 @@ product_id = 0x0084
 serial = "YOUR_PRINTER_SERIAL"
 poll_interval_seconds = 2.0
 write_timeout_seconds = 30.0
+
+[printers.media]
+tracking = "gap"              # gap | mark | continuous
+width_mm = 50.8
+height_mm = 25.4
+dpmm = 8                      # 203 dpi
+# gap_mm = 3.0                # optional descriptive metadata
+label_top_dots = 0            # optional; applied only when set
+left_shift_dots = 0           # optional; ZPL ^LS sign (positive shifts left)
 ```
 
-CLI subcommands are intentionally minimal and stdlib-based: `serve` (starts
-Uvicorn programmatically, single worker), `doctor` (hardware/config
-diagnostics), and `version`. The CLI uses `argparse`; no extra CLI framework is
-added for it.
+The media profile is optional for ordinary template printing (templates remain
+the layout source of truth) but is required by calibration and test-print. The
+CLI uses `argparse`; no extra CLI framework is added for it. Subcommands:
+`serve` (starts Uvicorn programmatically, single worker), `doctor`, `calibrate`
+and `test-print` (clients of the running server, using the configured host/port
+so the server can serialize them with print jobs), `validate-config`, and
+`version`.
 
 ## 8. Security and privacy
 
@@ -456,8 +476,9 @@ added for it.
   label data cannot leave the host; any future preview integration must be
   explicitly opt-in.
 - API keys with hashed storage and scopes are the next security milestone;
-  until then, deployment docs should show a local-only systemd service and
-  reverse proxy guidance.
+  calibration and test-print endpoints will require an admin scope. Until then,
+  deployment docs should show a local-only systemd service and reverse proxy
+  guidance.
 
 ## 9. Tooling, typing, and tests
 

@@ -4,20 +4,24 @@ import asyncio
 import unittest
 
 from tests.fakes import FakeBackend
-from tests.helpers import make_config, make_printer, make_template, wait_for_job
-from zplly.config import QueueConfig
+from tests.helpers import make_config, make_media, make_printer, make_template, wait_for_job
+from zplly.config import MediaConfig, QueueConfig
 from zplly.errors import (
     InvalidFieldValueError,
     JobNotCancellableError,
     JobNotFoundError,
+    MediaProfileMissingError,
     MissingFieldValueError,
+    PrinterCommandFailedError,
     PrinterNotFoundError,
+    PrinterUnavailableError,
     QueueFullError,
     RenderedTooLargeError,
     TemplateNotFoundError,
 )
 from zplly.jobs import BlockedReason, JobStatus
-from zplly.manager import PrintManager
+from zplly.manager import TEST_PRINT_TEMPLATE_ID, PrintManager
+from zplly.media import build_calibration_zpl, build_test_label_zpl
 from zplly.printers.base import PrinterError, PrinterStatus, SendFailure
 
 
@@ -33,10 +37,14 @@ class PrintManagerTests(unittest.IsolatedAsyncioTestCase):
         self,
         *printers: str,
         queue: QueueConfig | None = None,
+        media: MediaConfig | None = None,
     ) -> PrintManager:
         printer_ids = printers or ("shipping",)
         self.manager = PrintManager(
-            make_config(*(make_printer(printer_id) for printer_id in printer_ids), queue=queue),
+            make_config(
+                *(make_printer(printer_id, media=media) for printer_id in printer_ids),
+                queue=queue,
+            ),
             {"shipping": make_template("shipping")},
             {"usb": self.backend},
         )
@@ -373,6 +381,133 @@ class PrintManagerTests(unittest.IsolatedAsyncioTestCase):
             [second.id],
         )
         self.assertEqual(manager.list_jobs(printer_id="missing"), [])
+
+    async def test_calibrate_printer_sends_profile_payload(self) -> None:
+        self.backend.set_online("shipping")
+        manager = self.build_manager(media=make_media())
+        await manager.start()
+        printer = manager.config.printers[0]
+
+        result = await manager.calibrate_printer("shipping")
+        expected = build_calibration_zpl(printer)
+        self.assertEqual(result.printer_id, "shipping")
+        self.assertEqual(result.bytes_written, len(expected))
+        self.assertIn("calibration", result.message)
+        self.assertEqual(len(self.backend.sent), 1)
+        self.assertEqual(self.backend.sent[0].data, expected)
+
+    async def test_calibrate_unknown_printer_and_missing_media(self) -> None:
+        manager = self.build_manager(media=make_media())
+        await manager.start()
+        with self.assertRaises(PrinterNotFoundError):
+            await manager.calibrate_printer("missing")
+
+        await manager.stop()
+        no_media_manager = self.build_manager()
+        await no_media_manager.start()
+        with self.assertRaises(MediaProfileMissingError):
+            await no_media_manager.calibrate_printer("shipping")
+
+    async def test_calibrate_offline_printer_is_unavailable(self) -> None:
+        self.backend.set_offline("shipping")
+        manager = self.build_manager(media=make_media())
+        await manager.start()
+        with self.assertRaises(PrinterUnavailableError) as caught:
+            await manager.calibrate_printer("shipping")
+        self.assertIn("unavailable", str(caught.exception))
+        self.assertEqual(self.backend.sent, [])
+
+    async def test_calibrate_send_failures(self) -> None:
+        self.backend.set_online("shipping")
+        self.backend.queue_send_result(
+            "shipping",
+            SendFailure(bytes_written=0, error=PrinterError("device_busy", "printer is busy")),
+        )
+        self.backend.queue_send_result(
+            "shipping",
+            SendFailure(bytes_written=3, error=PrinterError("io_error", "write failed")),
+        )
+        manager = self.build_manager(media=make_media())
+        await manager.start()
+
+        with self.assertRaises(PrinterCommandFailedError) as first:
+            await manager.calibrate_printer("shipping")
+        self.assertEqual(first.exception.code, "device_busy")
+        self.assertEqual(first.exception.bytes_written, 0)
+
+        with self.assertRaises(PrinterCommandFailedError) as second:
+            await manager.calibrate_printer("shipping")
+        self.assertEqual(second.exception.code, "io_error")
+        self.assertEqual(second.exception.bytes_written, 3)
+        self.assertIn("unknown", str(second.exception))
+
+    async def test_calibration_is_exclusive_with_print_jobs(self) -> None:
+        self.backend.set_online("shipping")
+        self.backend.block_send = True
+        manager = self.build_manager(media=make_media())
+        await manager.start()
+        printer = manager.config.printers[0]
+
+        submitted = manager.submit(
+            printer_id="shipping", template_id="shipping", data={"name": "Ada"}
+        )
+        await asyncio.wait_for(self.backend.send_entered.wait(), timeout=1.0)
+
+        calibrate_task = asyncio.create_task(manager.calibrate_printer("shipping"))
+        await asyncio.sleep(0.02)
+        self.assertFalse(calibrate_task.done())
+        self.assertEqual(len(self.backend.sent), 1)
+
+        self.backend.send_release.set()
+        result = await asyncio.wait_for(calibrate_task, timeout=1.0)
+        self.assertEqual(result.printer_id, "shipping")
+        await wait_for_job(manager, submitted.id, {JobStatus.COMPLETED})
+        self.assertEqual(len(self.backend.sent), 2)
+        self.assertEqual(self.backend.sent[1].data, build_calibration_zpl(printer))
+
+    async def test_submit_test_print_online(self) -> None:
+        self.backend.set_online("shipping")
+        manager = self.build_manager(media=make_media())
+        await manager.start()
+        printer = manager.config.printers[0]
+
+        submitted = manager.submit_test_print("shipping")
+        self.assertEqual(submitted.template_id, TEST_PRINT_TEMPLATE_ID)
+        completed = await wait_for_job(manager, submitted.id, {JobStatus.COMPLETED})
+        self.assertEqual(completed.template_id, TEST_PRINT_TEMPLATE_ID)
+        self.assertEqual(len(self.backend.sent), 1)
+        self.assertEqual(self.backend.sent[0].data, build_test_label_zpl(printer))
+
+    async def test_submit_test_print_offline_and_errors(self) -> None:
+        self.backend.set_offline("shipping")
+        manager = self.build_manager(media=make_media())
+        await manager.start()
+
+        submitted = manager.submit_test_print("shipping")
+        self.assertEqual(submitted.blocked_reason, BlockedReason.PRINTER_OFFLINE)
+        self.backend.set_online("shipping")
+        completed = await wait_for_job(manager, submitted.id, {JobStatus.COMPLETED})
+        self.assertIs(completed.status, JobStatus.COMPLETED)
+
+        with self.assertRaises(PrinterNotFoundError):
+            manager.submit_test_print("missing")
+
+        await manager.stop()
+        no_media_manager = self.build_manager()
+        await no_media_manager.start()
+        with self.assertRaises(MediaProfileMissingError):
+            no_media_manager.submit_test_print("shipping")
+
+    async def test_submit_test_print_size_limit(self) -> None:
+        self.backend.set_offline("shipping")
+        manager = self.build_manager(
+            media=make_media(),
+            queue=QueueConfig(max_zpl_bytes=10),
+        )
+        await manager.start()
+        with self.assertRaises(RenderedTooLargeError):
+            manager.submit_test_print("shipping")
+        self.assertEqual(manager.list_jobs(), [])
 
     async def test_missing_backend_is_rejected(self) -> None:
         with self.assertRaises(ValueError):

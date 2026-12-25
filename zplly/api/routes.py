@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi import status as http_status
 
 from zplly.api.schemas import (
+    CalibrationResponse,
     HealthResponse,
     JobResponse,
     PrinterResponse,
@@ -90,6 +91,26 @@ async def get_printer(printer_id: str, manager: ManagerDep) -> PrinterResponse:
     if view is None:
         raise PrinterNotFoundError(printer_id)
     return PrinterResponse.from_view(view)
+
+
+@router.post(
+    "/api/v1/printers/{printer_id}/calibrate",
+    response_model=CalibrationResponse,
+    tags=["printers"],
+)
+async def calibrate_printer(printer_id: str, manager: ManagerDep) -> CalibrationResponse:
+    result = await manager.calibrate_printer(printer_id)
+    return CalibrationResponse.from_result(result)
+
+
+@router.post(
+    "/api/v1/printers/{printer_id}/test-print",
+    response_model=JobResponse,
+    status_code=http_status.HTTP_202_ACCEPTED,
+    tags=["printers"],
+)
+async def test_print(printer_id: str, manager: ManagerDep) -> JobResponse:
+    return JobResponse.from_view(manager.submit_test_print(printer_id))
 
 
 @router.get("/api/v1/templates", response_model=list[TemplateSummary], tags=["templates"])
