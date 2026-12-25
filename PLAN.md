@@ -422,8 +422,11 @@ calibration.
   `revoke` manage existing keys. The server loads keys at startup and refuses
   to start if the key file is missing, so changes require a restart.
 - Client authentication precedence is `--api-key`, then `ZPLLY_API_KEY`, then
-  `[client] api_key` in the XDG client config (for `zplly print`);
-  `calibrate`/`test-print` use `--api-key` or `ZPLLY_API_KEY`.
+  `[client] api_key` in the XDG client config. All client commands (`print`,
+  `calibrate`, `test-print`) use this fallback and accept `--client-config`;
+  `calibrate`/`test-print` still take the server address and local media
+  profile from the local server config. Clients warn on stderr if a client
+  config containing `api_key` is group/world-accessible.
 - Tokens are never logged or returned by the API. The server still binds to
   `127.0.0.1` by default; TLS belongs at a reverse proxy for remote exposure.
   The future React UI will be served same-origin, so CORS is not enabled by

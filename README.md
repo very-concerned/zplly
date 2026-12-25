@@ -234,8 +234,9 @@ uv run zplly test-print --config zplly.toml --printer shipping
   prints the `apikey create` hint.
 - `calibrate` and `test-print` are clients of the running server (using the
   host/port from the config); the server owns the printer so commands are
-  serialized with print jobs. They require an `admin` key via `--api-key` or
-  `ZPLLY_API_KEY`. `test-print` accepts `--timeout SECONDS` (default 30) for
+  serialized with print jobs. They need an `admin` key from `--api-key`,
+  `ZPLLY_API_KEY`, or `[client] api_key` in the XDG client config (in that
+  precedence order). `test-print` accepts `--timeout SECONDS` (default 30) for
   waiting on completion; an offline printer leaves the job queued, and the CLI
   reports the timeout.
 - Interactive API docs: <http://127.0.0.1:8000/docs> (and
@@ -262,7 +263,8 @@ This file is read automatically if present. `XDG_CONFIG_HOME` is respected;
 when it is unset or relative, `~/.config` is used. A missing default file is
 fine, and the file may set only some of the fields. Use `--client-config PATH`
 to point at a different file (which must exist). If the file contains
-`api_key`, restrict permissions with `chmod 600`.
+`api_key`, restrict permissions with `chmod 600`; the CLI prints a warning on
+stderr when it finds a key in a group- or world-accessible file.
 
 With defaults configured:
 
@@ -281,7 +283,7 @@ Flags:
 - `--server URL` and `--printer ID` override the client config.
 - `--api-key TOKEN` overrides the API key. Precedence is `--api-key`, then the
   `ZPLLY_API_KEY` environment variable, then `[client] api_key` in the client
-  config.
+  config. This precedence applies to `print`, `calibrate`, and `test-print`.
 - `--data JSON`, `--data-file PATH` (`-` reads stdin), or repeated
   `-d KEY=VALUE` / `--data-item KEY=VALUE` (alias: `--set KEY=VALUE`) supply
   template data. `-d` values are always strings (so `asset_id=123` renders as
@@ -297,8 +299,9 @@ Flags:
 - `--client-config PATH` selects a specific client config file.
 
 `calibrate` and `test-print` still use the local server config (`--config
-zplly.toml`) so they can validate the local media profile; they accept
-`--api-key` or `ZPLLY_API_KEY` for authentication.
+zplly.toml`) for the server address and local media profile, but fall back to
+`[client] api_key` in the XDG client config when no `--api-key` or
+`ZPLLY_API_KEY` is supplied. They also accept `--client-config PATH`.
 
 ### Deploying as a systemd service
 

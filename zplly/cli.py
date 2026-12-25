@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import os
+import stat
 import sys
 import time
 from collections.abc import Sequence
@@ -17,6 +18,7 @@ from zplly import __version__
 from zplly.auth import Scope, create_key_record, load_key_records, write_key_records
 from zplly.client import JobInfo, Scalar, ServerClient, ServerClientError
 from zplly.client_config import (
+    ClientConfig,
     default_client_config_path,
     load_client_config,
     normalize_server_url,
@@ -51,9 +53,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "doctor":
         return _doctor_command(args.config)
     if args.command == "calibrate":
-        return _calibrate_command(args.config, args.printer, args.api_key)
+        return _calibrate_command(
+            args.config,
+            args.printer,
+            args.api_key,
+            args.client_config,
+        )
     if args.command == "test-print":
-        return _test_print_command(args.config, args.printer, args.timeout, args.api_key)
+        return _test_print_command(
+            args.config,
+            args.printer,
+            args.timeout,
+            args.api_key,
+            args.client_config,
+        )
     if args.command == "print":
         return _print_command(args)
     if args.command == "apikey":
@@ -98,6 +111,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="configured printer ID to calibrate",
     )
     _add_api_key_argument(calibrate_parser)
+    _add_client_config_argument(calibrate_parser)
 
     test_print_parser = subparsers.add_parser(
         "test-print",
@@ -116,6 +130,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="seconds to wait for the test job to finish (default: 30)",
     )
     _add_api_key_argument(test_print_parser)
+    _add_client_config_argument(test_print_parser)
 
     apikey_parser = subparsers.add_parser(
         "apikey",
@@ -162,12 +177,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "print",
         help="submit a print job to a zplly server",
     )
-    print_parser.add_argument(
-        "--client-config",
-        type=Path,
-        default=None,
-        help=("client config file (default: $XDG_CONFIG_HOME/zplly/config.toml if present)"),
-    )
+    _add_client_config_argument(print_parser)
     print_parser.add_argument(
         "--server",
         default=None,
@@ -238,7 +248,18 @@ def _add_api_key_argument(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--api-key",
         default=None,
-        help="API key (default: ZPLLY_API_KEY environment variable; print also uses client config)",
+        help=(
+            "API key (default: ZPLLY_API_KEY environment variable, then the client config api_key)"
+        ),
+    )
+
+
+def _add_client_config_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--client-config",
+        type=Path,
+        default=None,
+        help="client config file (default: $XDG_CONFIG_HOME/zplly/config.toml if present)",
     )
 
 
@@ -384,13 +405,48 @@ def _resolve_api_key(
     return fallback, None
 
 
-def _calibrate_command(config_path: Path, printer_id: str, api_key: str | None) -> int:
+def _warn_if_api_key_exposed(config: ClientConfig) -> None:
+    if config.api_key is None or config.source_path is None:
+        return
+    try:
+        mode = stat.S_IMODE(config.source_path.stat().st_mode)
+    except OSError:
+        return
+    if mode & 0o077:
+        print(
+            f"warning: {config.source_path} contains an api_key but is accessible "
+            f"by group/others; run `chmod 600 {config.source_path}`",
+            file=sys.stderr,
+        )
+
+
+def _resolve_command_api_key(
+    explicit: str | None,
+    client_config_path: Path | None,
+) -> tuple[str | None, str | None]:
+    key, error = _resolve_api_key(explicit)
+    if error is not None or key is not None:
+        return key, error
+    try:
+        client_config = load_client_config(client_config_path)
+    except ClientConfigError as exc:
+        return None, str(exc)
+    _warn_if_api_key_exposed(client_config)
+    return client_config.api_key, None
+
+
+def _calibrate_command(
+    config_path: Path,
+    printer_id: str,
+    api_key: str | None,
+    client_config_path: Path | None,
+) -> int:
     config = _load_config_only(config_path)
     if config is None:
         return 1
     if _require_cli_printer(config, printer_id) is None:
         return 1
-    resolved_key, key_error = _resolve_api_key(api_key)
+    resolved_key, key_error = _resolve_command_api_key(api_key, client_config_path)
     if key_error is not None:
         print(f"error: {key_error}", file=sys.stderr)
         return 1
@@ -411,6 +467,7 @@ def _test_print_command(
     printer_id: str,
     timeout: float,
     api_key: str | None,
+    client_config_path: Path | None,
 ) -> int:
     config = _load_config_only(config_path)
     if config is None:
@@ -420,7 +477,7 @@ def _test_print_command(
     if timeout <= 0:
         print("error: --timeout must be greater than 0", file=sys.stderr)
         return 1
-    resolved_key, key_error = _resolve_api_key(api_key)
+    resolved_key, key_error = _resolve_command_api_key(api_key, client_config_path)
     if key_error is not None:
         print(f"error: {key_error}", file=sys.stderr)
         return 1
@@ -482,6 +539,7 @@ def _print_command(args: argparse.Namespace) -> int:
     except ClientConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    _warn_if_api_key_exposed(client_config)
 
     server_url: str | None = args.server
     if server_url is not None:

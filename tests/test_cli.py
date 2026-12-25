@@ -28,7 +28,13 @@ class CliTests(unittest.TestCase):
         self._temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self._temp_dir.cleanup)
         self.directory = Path(self._temp_dir.name)
-        env_patch = mock.patch.dict(os.environ, {"ZPLLY_API_KEY": ""})
+        env_patch = mock.patch.dict(
+            os.environ,
+            {
+                "ZPLLY_API_KEY": "",
+                "XDG_CONFIG_HOME": str(self.directory / "xdg-isolated"),
+            },
+        )
         env_patch.start()
         self.addCleanup(env_patch.stop)
 
@@ -58,6 +64,8 @@ class CliTests(unittest.TestCase):
         if api_key is not None:
             lines.append(f'api_key = "{api_key}"')
         config.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        if api_key is not None:
+            config.chmod(0o600)
         return config
 
     def write_maintenance_config(self, *, port: int, media: bool = True) -> Path:
@@ -498,6 +506,89 @@ class CliTests(unittest.TestCase):
                 "Bearer zplly_env_key",
                 "Bearer zplly_config_key",
             ],
+        )
+
+    def test_client_config_api_key_permissions_warning(self) -> None:
+        server = StubHttpServer(
+            {
+                ("POST", "/api/v1/print"): [
+                    (202, job_payload(status="queued")),
+                    (202, job_payload(status="queued")),
+                ]
+            }
+        )
+        self.addCleanup(server.close)
+        config = self.write_client_config(
+            server=server.base_url,
+            api_key="zplly_config_key",
+        )
+        config.chmod(0o644)
+        code, stdout, stderr = self.run_cli(
+            "print",
+            "--client-config",
+            str(config),
+            "--template",
+            "shipping",
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("accepted", stdout)
+        self.assertIn("accessible by group/others", stderr)
+        self.assertIn("chmod 600", stderr)
+
+        config.chmod(0o600)
+        code, stdout, stderr = self.run_cli(
+            "print",
+            "--client-config",
+            str(config),
+            "--template",
+            "shipping",
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("accepted", stdout)
+        self.assertEqual(stderr, "")
+
+    def test_calibrate_and_test_print_use_xdg_api_key(self) -> None:
+        server = StubHttpServer(
+            {
+                ("POST", "/api/v1/printers/shipping/calibrate"): [(200, calibration_payload())],
+                ("POST", "/api/v1/printers/shipping/test-print"): [
+                    (202, job_payload(status="queued"))
+                ],
+                ("GET", "/api/v1/jobs/job-1"): [(200, job_payload())],
+            }
+        )
+        self.addCleanup(server.close)
+        config = self.write_maintenance_config(port=server.port)
+        xdg = self.directory / "xdg-calibrate"
+        self.write_client_config(
+            server=server.base_url,
+            api_key="zplly_xdg_key",
+            path=xdg / "zplly" / "config.toml",
+        )
+
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(xdg)}):
+            code, _, stderr = self.run_cli(
+                "calibrate",
+                "--config",
+                str(config),
+                "--printer",
+                "shipping",
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(stderr, "")
+            code, _, stderr = self.run_cli(
+                "test-print",
+                "--config",
+                str(config),
+                "--printer",
+                "shipping",
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(stderr, "")
+
+        self.assertEqual(
+            server.authorization,
+            ["Bearer zplly_xdg_key", "Bearer zplly_xdg_key", "Bearer zplly_xdg_key"],
         )
 
     def test_calibrate_and_test_print_send_api_keys(self) -> None:
