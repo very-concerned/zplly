@@ -1,14 +1,44 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
 name = "zplly"
 version = "0.1.0"
 description = "REST server for rendering ZPL templates and printing to local USB label printers"
-readme = "README.md"
+readme = { file = "README.md", content-type = "text/markdown" }
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Very Concerned Citizens" },
+]
+keywords = ["zpl", "zebra", "label printer", "printing", "fastapi", "rest"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Framework :: FastAPI",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Internet :: WWW/HTTP",
+    "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+    "Topic :: Printing",
+    "Topic :: System :: Hardware",
+]
 requires-python = ">=3.12"
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/very-concerned/zplly"
+Repository = "https://github.com/very-concerned/zplly"
+Issues = "https://github.com/very-concerned/zplly/issues"
+Releases = "https://github.com/very-concerned/zplly/releases"
+Documentation = "https://github.com/very-concerned/zplly/blob/main/README.md"
 
 [project.optional-dependencies]
 # Server dependencies for `zplly serve`.

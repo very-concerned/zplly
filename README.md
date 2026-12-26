@@ -14,7 +14,8 @@ prints the result on a locally attached Zebra-compatible USB label printer.
 - In-memory FIFO queue per printer; jobs wait while the printer is off or
   unplugged and resume when it comes back.
 - REST API, interactive Swagger docs, and `zplly doctor` diagnostics.
-- API-key authentication is planned as the next phase; see [`PLAN.md`](./PLAN.md).
+- Scoped API-key authentication, key management CLI, and an XDG-configured
+  client; see [`PLAN.md`](https://github.com/very-concerned/zplly/blob/main/PLAN.md).
 
 ## Installation
 
@@ -37,7 +38,7 @@ with no third-party packages. `zplly serve` reports a clear error if the
 Releases are built and published from GitHub Actions on `v*` tags: wheel/sdist
 on GitHub Releases and PyPI, plus a multi-arch `linux/amd64`/`linux/arm64`
 image at `ghcr.io/very-concerned/zplly` with SBOM and provenance. See
-[`RELEASING.md`](./RELEASING.md) for the release process, verification
+[`RELEASING.md`](https://github.com/very-concerned/zplly/blob/main/RELEASING.md) for the release process, verification
 commands, repository ruleset/environment setup, and container usage.
 
 The container runs `zplly serve` as an unprivileged user, with config mounted at
@@ -71,7 +72,7 @@ Raspberry Pi hardware validation is still a manual deployment step.
 
 ## Configuration
 
-Copy or adapt [`zplly.toml`](./zplly.toml). Relative paths resolve relative to
+Copy or adapt [`zplly.toml`](https://github.com/very-concerned/zplly/blob/main/zplly.toml). Relative paths resolve relative to
 the config file.
 
 ```toml
@@ -642,4 +643,8 @@ history.
 - Request bodies, rendered ZPL, queue sizes, and retained job counts are
   bounded. Labels and job data are not written to logs.
 - Template/printer CRUD, web UI, preview, and network printers are planned for
-  later phases; see [`PLAN.md`](./PLAN.md).
+  later phases; see [`PLAN.md`](https://github.com/very-concerned/zplly/blob/main/PLAN.md).
+
+## License
+
+MIT — see [`LICENSE`](https://github.com/very-concerned/zplly/blob/main/LICENSE).
