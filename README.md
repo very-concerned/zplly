@@ -338,10 +338,10 @@ sudo usermod -a -G lp zplly
 sudo install -d -o root -g root -m 0755 /opt/zplly
 sudo python3.12 -m venv /opt/zplly/.venv
 sudo /opt/zplly/.venv/bin/pip install --upgrade pip
-sudo /opt/zplly/.venv/bin/pip install '/tmp/zplly-0.1.0-py3-none-any.whl[server]'
+sudo /opt/zplly/.venv/bin/pip install '/tmp/zplly-0.1.1-py3-none-any.whl[server]'
 ```
 
-Use the actual wheel version in place of `0.1.0`. The single quotes matter:
+Use the actual wheel version in place of `0.1.1`. The single quotes matter:
 the `[server]` extra is part of the package specifier, not a shell glob. If the
 package is published to an index, `pip install 'zplly[server]'` is equivalent.
 

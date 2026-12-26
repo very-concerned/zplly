@@ -20,7 +20,9 @@ an ancestor of `main`:
    attestations.
 
 The release workflow runs the same checks as CI before building, then publishes
-the exact artifacts built in that workflow.
+the exact artifacts built in that workflow. `SHA256SUMS` is attached to the
+GitHub Release only; the PyPI job removes it before uploading because the PyPI
+publisher rejects non-distribution files in `packages-dir`.
 
 ## One-time repository setup
 
