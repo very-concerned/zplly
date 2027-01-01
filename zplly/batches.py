@@ -1,10 +1,11 @@
 """ZPL wrapping for cutter-enabled printers and cut-after-batch jobs.
 
 Cutter-enabled printers are managed entirely through commands inside rendered
-labels; no standalone setup/restore format is sent (an empty format can feed a
-blank label). Regular jobs explicitly select tear-off mode, while a batch
-selects cutter mode on its first label, suppresses cutting on all but the final
-label, and lets the final label trigger the single cut.
+labels, with no standalone setup/restore format. Regular jobs explicitly select
+tear-off mode, while a batch selects cutter mode on its first label, suppresses
+cutting on all but the final label, and lets the final label trigger the single
+cut. This keeps print mode deterministic per job, including after a partial or
+failed batch write.
 """
 
 from __future__ import annotations

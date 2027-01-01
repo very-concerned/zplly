@@ -12,7 +12,7 @@ prints the result on a locally attached Zebra-compatible USB label printer.
   continuous tracking, fine alignment offsets) with calibration and built-in
   test-print commands.
 - Optional cutter-enabled batch printing: print ordered labels as a strip and
-  cut once after the batch without per-label cuts or empty feed labels.
+  cut once after the batch without per-label cuts.
 - In-memory FIFO queue per printer; jobs wait while the printer is off or
   unplugged and resume when it comes back.
 - REST API, interactive Swagger docs, and `zplly doctor` diagnostics.
@@ -638,8 +638,9 @@ How the cut is produced:
   their own label, so they are not cut after a batch.
 - A batch's first label selects Cutter mode (`^MMC,N`), every label except the
   last carries `^XB` to suppress cutting/backfeed, and the last label triggers
-  the single cut. No standalone mode/restore format is sent, so no empty label
-  is fed.
+  the single cut. Print mode is carried by the rendered labels themselves
+  rather than a trailing restore format, so a partial or failed batch cannot
+  leave a cutter mode to affect the next regular job.
 
 Requires a printer with a cutter option and compatible firmware. The batch
 write is one job: a zero-byte failure is retried, while a partial write becomes

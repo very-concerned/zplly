@@ -34,7 +34,8 @@ queue instead of network printers and on-disk job history.
 - Optional cutter-enabled batches: an ordered list of labels is queued as one
   job, printed as an uncut strip (`^MMC,N` + `^XB` on non-final labels), and cut
   once by the final label. Regular jobs on cutter printers select tear-off
-  inside their own label; no empty mode/restore format is sent.
+  inside their own label, so print mode is deterministic per job and does not
+  depend on a trailing restore format.
 - CLI client (`zplly print`) for submitting jobs to a remote server, with
   optional XDG client defaults for the server URL, printer, and API key.
 - Scoped bearer API keys stored only as hashes, with `zplly apikey`
