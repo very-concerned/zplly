@@ -7,18 +7,22 @@
     "node": ">=24.15.0"
   },
   "scripts": {
+    "api:generate": "openapi-ts",
+    "predev": "npm run api:generate",
     "dev": "vite",
+    "prebuild": "npm run api:generate",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
+    "pretypecheck": "npm run api:generate",
     "typecheck": "tsc --noEmit",
+    "prelint": "npm run api:generate",
     "lint": "eslint . --max-warnings=0",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "pretest": "npm run api:generate",
     "test": "vitest run",
-    "test:watch": "vitest",
-    "api:generate": "openapi-ts",
-    "api:check": "tmp=$(mktemp -d); trap 'rm -rf \"$tmp\"' EXIT; ZPLLY_API_OUTPUT=\"$tmp\" openapi-ts && diff -ru src/api/generated \"$tmp\"",
-    "check": "npm run format:check && npm run lint && npm run typecheck && npm run test && npm run api:check && npm run build"
+    "test:watch": "npm run api:generate && vitest",
+    "check": "npm run api:generate && npm run format:check && eslint . --max-warnings=0 && tsc --noEmit && vitest run && vite build"
   },
   "dependencies": {
     "@hookform/resolvers": "^7.0.37",

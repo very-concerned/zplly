@@ -77,15 +77,31 @@ with an API proxy to Uvicorn on port 8000. `web/.npmrc` sets
 build-time dependencies only—deployment does not need Node, and the API/CLI
 work without building the frontend.
 
-The frontend API client/SDK is generated from the FastAPI OpenAPI schema. After
-changing API routes or schemas, regenerate the checked-in contract and client:
+The frontend API client/SDK is generated from the FastAPI OpenAPI schema. The
+canonical `web/openapi.json` is committed; `web/src/api/generated/` is ignored
+and regenerated automatically before `dev`, `build`, `lint`, `typecheck`, and
+`test` (or manually with `npm --prefix web run api:generate`). After changing
+API routes or schemas, update the spec and client:
 
 ```bash
 mise run api-generate   # writes web/openapi.json + web/src/api/generated/
 ```
 
-`uv run zplly openapi --check web/openapi.json` and
-`npm --prefix web run api:check` verify both are current; CI runs both.
+`uv run zplly openapi --check web/openapi.json` verifies the committed spec
+matches the backend schema; CI runs it alongside the frontend checks/build
+(which regenerate the TypeScript client and fail if generation or compilation
+fails).
+
+Versions are updated across `pyproject.toml`, `uv.lock`, `web/package.json`,
+`web/package-lock.json`, and `web/openapi.json` with:
+
+```bash
+uv run python scripts/bump_version.py patch   # or minor, major, or X.Y.Z
+# or: mise run bump-version -- patch
+```
+
+Python reads its version from installed package metadata (`zplly.__version__`),
+so no Python source version needs manual updating.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs format, lint, type checks, and
 tests on Python 3.12 and 3.13 (x86_64), builds the wheel and sdist, verifies a
@@ -381,10 +397,10 @@ sudo usermod -a -G lp zplly
 sudo install -d -o root -g root -m 0755 /opt/zplly
 sudo python3.12 -m venv /opt/zplly/.venv
 sudo /opt/zplly/.venv/bin/pip install --upgrade pip
-sudo /opt/zplly/.venv/bin/pip install '/tmp/zplly-0.2.0-py3-none-any.whl[server]'
+sudo /opt/zplly/.venv/bin/pip install '/tmp/zplly-<version>-py3-none-any.whl[server]'
 ```
 
-Use the actual wheel version in place of `0.2.0`. The single quotes matter:
+Use the actual wheel version in place of `<version>`. The single quotes matter:
 the `[server]` extra is part of the package specifier, not a shell glob. If the
 package is published to an index, `pip install 'zplly[server]'` is equivalent.
 

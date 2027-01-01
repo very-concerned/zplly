@@ -98,8 +98,21 @@ No `PYPI_TOKEN` or other secret is stored in GitHub.
 
 ## Making a release
 
-1. Update `version` in `pyproject.toml` using SemVer (for example `0.2.0`) and
-   merge the bump through a pull request after CI passes.
+1. Bump the version from a clean branch using the version script (SemVer
+   `major`, `minor`, `patch`, or an explicit `X.Y.Z`):
+
+   ```bash
+   uv run python scripts/bump_version.py patch
+   # or: mise run bump-version -- patch
+   # or: uv run python scripts/bump_version.py 0.3.0
+   ```
+
+   The script runs `uv version`, updates `web/package.json` and
+   `web/package-lock.json` via `npm version --no-git-tag-version`, syncs the
+   locked Python environment, and regenerates `web/openapi.json`.
+   `zplly.__version__` is read from installed package metadata, so there is no
+   hardcoded version copy in Python. Review the diff and merge the bump through
+   a pull request after CI passes.
 2. From the merged `main` commit, create and push an annotated tag:
 
    ```bash
