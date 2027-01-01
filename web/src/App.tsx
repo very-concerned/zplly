@@ -8,6 +8,7 @@ import { AuthProvider } from "./auth/AuthProvider";
 import { useAuth } from "./auth/authContext";
 import { AppShell } from "./components/AppShell";
 import { RequireAdmin } from "./components/RequireAdmin";
+import { JobDetailPage } from "./pages/JobDetailPage";
 import { JobsPage } from "./pages/JobsPage";
 import { PrintPage } from "./pages/PrintPage";
 import { PrintersPage } from "./pages/PrintersPage";
@@ -58,6 +59,7 @@ function AppRoutes(): ReactElement {
         />
         <Route path="printers" element={<PrintersPage />} />
         <Route path="jobs" element={<JobsPage />} />
+        <Route path="jobs/:jobId" element={<JobDetailPage />} />
         <Route path="print" element={<PrintPage />} />
       </Route>
       <Route path="*" element={<Navigate to={authenticated ? "/templates" : "/auth"} replace />} />

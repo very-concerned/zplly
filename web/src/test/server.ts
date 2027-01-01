@@ -3,6 +3,8 @@ import { setupServer } from "msw/node";
 
 import type {
   AuthIdentityResponse,
+  JobResponse,
+  PrinterResponse,
   TemplateDetail,
   TemplateSummary,
 } from "../api/generated/types.gen";
@@ -46,7 +48,108 @@ export function toSummary(template: TemplateDetail): TemplateSummary {
   };
 }
 
+export const shippingPrinter: PrinterResponse = {
+  id: "shipping",
+  name: "Shipping printer",
+  status: "online",
+  device_path: "/dev/usb/lp0",
+  pending_jobs: 1,
+  last_seen_at: "2026-01-01T00:00:00Z",
+  error: null,
+  media: {
+    tracking: "gap",
+    width_mm: 50.8,
+    height_mm: 25.4,
+    dpmm: 8,
+    gap_mm: 3.0,
+    label_top_dots: 0,
+    left_shift_dots: 0,
+  },
+  cutter_enabled: true,
+};
+
+export const offlinePrinter: PrinterResponse = {
+  id: "warehouse",
+  name: "Warehouse printer",
+  status: "offline",
+  device_path: null,
+  pending_jobs: 0,
+  last_seen_at: null,
+  error: { code: "device_not_found", message: "no matching USB printer found" },
+  media: null,
+  cutter_enabled: false,
+};
+
+export const queuedJob: JobResponse = {
+  id: "job-queued",
+  status: "queued",
+  printer: "shipping",
+  template: "shipping",
+  reference: "order-1",
+  created_at: "2026-01-01T00:00:00Z",
+  started_at: null,
+  finished_at: null,
+  bytes_total: 100,
+  bytes_written: null,
+  error: null,
+  blocked_reason: "printer_offline",
+  kind: "print",
+  item_count: 1,
+};
+
+export const completedJob: JobResponse = {
+  id: "job-completed",
+  status: "completed",
+  printer: "shipping",
+  template: "__batch__",
+  reference: null,
+  created_at: "2026-01-01T00:00:00Z",
+  started_at: "2026-01-01T00:00:01Z",
+  finished_at: "2026-01-01T00:00:02Z",
+  bytes_total: 200,
+  bytes_written: 200,
+  error: null,
+  blocked_reason: null,
+  kind: "batch",
+  item_count: 2,
+};
+
+export const cancelledJob: JobResponse = {
+  ...queuedJob,
+  status: "cancelled",
+  blocked_reason: null,
+  finished_at: "2026-01-01T00:00:03Z",
+};
+
+export const failedJob: JobResponse = {
+  ...completedJob,
+  id: "job-failed",
+  status: "failed",
+  template: "shipping",
+  kind: "print",
+  item_count: 1,
+  bytes_written: 0,
+  error: { code: "invalid_write_count", message: "backend reported 0 of 200 bytes written" },
+  finished_at: "2026-01-01T00:00:02Z",
+};
+
 export const apiUrl = (path: string): string => `${window.location.origin}${path}`;
+
+export function printersListSuccess(
+  printers: PrinterResponse[] = [shippingPrinter, offlinePrinter],
+): ReturnType<typeof http.get> {
+  return http.get(apiUrl("/api/v1/printers"), () => HttpResponse.json(printers));
+}
+
+export function jobsListSuccess(
+  jobs: JobResponse[] = [queuedJob, completedJob],
+): ReturnType<typeof http.get> {
+  return http.get(apiUrl("/api/v1/jobs"), () => HttpResponse.json(jobs));
+}
+
+export function jobDetailSuccess(job: JobResponse = queuedJob): ReturnType<typeof http.get> {
+  return http.get(apiUrl(`/api/v1/jobs/${job.id}`), () => HttpResponse.json(job));
+}
 
 export function templatesListSuccess(
   templates: TemplateSummary[] = [toSummary(shippingTemplate), toSummary(returnsTemplate)],

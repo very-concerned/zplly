@@ -554,11 +554,15 @@ touched by package upgrades).
 The server serves the built React + strict TypeScript management UI
 same-origin after the API routes (built assets live in `zplly/web_static/` and
 ship in release wheels/container images). The UI currently provides browser
-API-key authentication, the app shell/navigation, and template management:
-searchable list, metadata/placeholder/ZPL detail view, and admin create/edit/
-delete with server validation and delete confirmation. Read-scoped keys can
-browse templates; creating, editing, and deleting require `admin`. Printer/job
-views and print forms remain placeholders for the following stack layers.
+API-key authentication, the app shell/navigation, template management
+(searchable list, metadata/placeholder/ZPL detail view, and admin create/edit/
+delete with server validation and delete confirmation), a printer dashboard
+(status, media profile, queue depth, errors, and admin calibrate/test-print
+actions with confirmations), and jobs management (filters, details, polling for
+active jobs, and cancellation for `print`/`admin` keys). Read-scoped keys can
+browse templates, printers, and jobs; template mutations and printer
+maintenance require `admin`. The Print screen remains a placeholder for the
+next stack layer.
 
 - Open `/` in a browser (or use `mise run web-dev` and `http://localhost:5173`
   during development; Vite proxies `/api`, `/healthz`, and `/openapi.json` to
