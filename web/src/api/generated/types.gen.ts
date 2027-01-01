@@ -450,11 +450,11 @@ export type AuthMeErrors = {
      */
     409: ErrorResponse;
     /**
-     * Content Too Large
+     * Payload Too Large
      */
     413: ErrorResponse;
     /**
-     * Unprocessable Content
+     * Unprocessable Entity
      */
     422: ErrorResponse;
     /**
@@ -528,11 +528,11 @@ export type ListJobsErrors = {
      */
     409: ErrorResponse;
     /**
-     * Content Too Large
+     * Payload Too Large
      */
     413: ErrorResponse;
     /**
-     * Unprocessable Content
+     * Unprocessable Entity
      */
     422: ErrorResponse;
     /**
@@ -600,11 +600,11 @@ export type CancelJobErrors = {
      */
     409: ErrorResponse;
     /**
-     * Content Too Large
+     * Payload Too Large
      */
     413: ErrorResponse;
     /**
-     * Unprocessable Content
+     * Unprocessable Entity
      */
     422: ErrorResponse;
     /**
@@ -670,11 +670,11 @@ export type GetJobErrors = {
      */
     409: ErrorResponse;
     /**
-     * Content Too Large
+     * Payload Too Large
      */
     413: ErrorResponse;
     /**
-     * Unprocessable Content
+     * Unprocessable Entity
      */
     422: ErrorResponse;
     /**
@@ -735,11 +735,11 @@ export type SubmitPrintErrors = {
      */
     409: ErrorResponse;
     /**
-     * Content Too Large
+     * Payload Too Large
      */
     413: ErrorResponse;
     /**
-     * Unprocessable Content
+     * Unprocessable Entity
      */
     422: ErrorResponse;
     /**
@@ -800,11 +800,11 @@ export type SubmitBatchErrors = {
      */
     409: ErrorResponse;
     /**
-     * Content Too Large
+     * Payload Too Large
      */
     413: ErrorResponse;
     /**
-     * Unprocessable Content
+     * Unprocessable Entity
      */
     422: ErrorResponse;
     /**
@@ -865,11 +865,11 @@ export type ListPrintersErrors = {
      */
     409: ErrorResponse;
     /**
-     * Content Too Large
+     * Payload Too Large
      */
     413: ErrorResponse;
     /**
-     * Unprocessable Content
+     * Unprocessable Entity
      */
     422: ErrorResponse;
     /**
@@ -937,11 +937,11 @@ export type GetPrinterErrors = {
      */
     409: ErrorResponse;
     /**
-     * Content Too Large
+     * Payload Too Large
      */
     413: ErrorResponse;
     /**
-     * Unprocessable Content
+     * Unprocessable Entity
      */
     422: ErrorResponse;
     /**
@@ -1007,11 +1007,11 @@ export type CalibratePrinterErrors = {
      */
     409: ErrorResponse;
     /**
-     * Content Too Large
+     * Payload Too Large
      */
     413: ErrorResponse;
     /**
-     * Unprocessable Content
+     * Unprocessable Entity
      */
     422: ErrorResponse;
     /**
@@ -1077,11 +1077,11 @@ export type TestPrintErrors = {
      */
     409: ErrorResponse;
     /**
-     * Content Too Large
+     * Payload Too Large
      */
     413: ErrorResponse;
     /**
-     * Unprocessable Content
+     * Unprocessable Entity
      */
     422: ErrorResponse;
     /**
@@ -1142,11 +1142,11 @@ export type ListTemplatesErrors = {
      */
     409: ErrorResponse;
     /**
-     * Content Too Large
+     * Payload Too Large
      */
     413: ErrorResponse;
     /**
-     * Unprocessable Content
+     * Unprocessable Entity
      */
     422: ErrorResponse;
     /**
@@ -1209,11 +1209,11 @@ export type CreateTemplateErrors = {
      */
     409: ErrorResponse;
     /**
-     * Content Too Large
+     * Payload Too Large
      */
     413: ErrorResponse;
     /**
-     * Unprocessable Content
+     * Unprocessable Entity
      */
     422: ErrorResponse;
     /**
@@ -1279,11 +1279,11 @@ export type DeleteTemplateErrors = {
      */
     409: ErrorResponse;
     /**
-     * Content Too Large
+     * Payload Too Large
      */
     413: ErrorResponse;
     /**
-     * Unprocessable Content
+     * Unprocessable Entity
      */
     422: ErrorResponse;
     /**
@@ -1349,11 +1349,11 @@ export type GetTemplateErrors = {
      */
     409: ErrorResponse;
     /**
-     * Content Too Large
+     * Payload Too Large
      */
     413: ErrorResponse;
     /**
-     * Unprocessable Content
+     * Unprocessable Entity
      */
     422: ErrorResponse;
     /**
@@ -1419,11 +1419,11 @@ export type UpdateTemplateErrors = {
      */
     409: ErrorResponse;
     /**
-     * Content Too Large
+     * Payload Too Large
      */
     413: ErrorResponse;
     /**
-     * Unprocessable Content
+     * Unprocessable Entity
      */
     422: ErrorResponse;
     /**
@@ -1484,11 +1484,11 @@ export type HealthzErrors = {
      */
     409: ErrorResponse;
     /**
-     * Content Too Large
+     * Payload Too Large
      */
     413: ErrorResponse;
     /**
-     * Unprocessable Content
+     * Unprocessable Entity
      */
     422: ErrorResponse;
     /**

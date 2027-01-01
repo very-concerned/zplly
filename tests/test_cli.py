@@ -180,6 +180,16 @@ class CliTests(unittest.TestCase):
         schemes_obj = components_obj["securitySchemes"]
         assert isinstance(schemes_obj, dict)
         self.assertIn("ZpllyBearer", schemes_obj)
+        print_path = paths_obj["/api/v1/print"]
+        assert isinstance(print_path, dict)
+        print_post = print_path["post"]
+        assert isinstance(print_post, dict)
+        responses = print_post["responses"]
+        assert isinstance(responses, dict)
+        assert isinstance(responses["413"], dict)
+        assert isinstance(responses["422"], dict)
+        self.assertEqual(responses["413"]["description"], "Payload Too Large")
+        self.assertEqual(responses["422"]["description"], "Unprocessable Entity")
 
         code, stdout, stderr = self.run_cli("openapi", "--check", str(output))
         self.assertEqual(code, 0)
