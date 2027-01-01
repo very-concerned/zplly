@@ -19,6 +19,9 @@ prints the result on a locally attached Zebra-compatible USB label printer.
 - In-memory FIFO queue per printer; jobs wait while the printer is off or
   unplugged and resume when it comes back.
 - REST API, interactive Swagger docs, and `zplly doctor` diagnostics.
+- Management UI foundation: same-origin React + strict TypeScript SPA served
+  by the server, with browser API-key authentication, typed SDK generated from
+  the OpenAPI schema, and `zplly openapi` schema export/check.
 - Scoped API-key authentication, key management CLI, and an XDG-configured
   client; see [`PLAN.md`](https://github.com/very-concerned/zplly/blob/main/PLAN.md).
 
@@ -56,17 +59,33 @@ setup.
 
 ## Development
 
-The dev environment is managed with [mise](https://mise.jdx.dev/) and
-[uv](https://docs.astral.sh/uv/):
+The dev environment is managed with [mise](https://mise.jdx.dev/), [uv](https://docs.astral.sh/uv/), and Node 24 (for the frontend build):
 
 ```bash
 mise install
-mise run setup        # uv sync --extra server --extra client
-mise run check
+mise run setup        # uv sync --extra server --extra client + npm ci --prefix web
+mise run check        # Python checks + frontend checks/build
 ```
 
 `mise run format`, `mise run lint`, `mise run typecheck`, and `mise run test`
-run individual steps. `uv`/`mise` are not required on the deployment target.
+run the Python steps; `mise run web-format`, `web-lint`, `web-typecheck`,
+`web-test`, `web-build`, and `web-check` run the frontend steps. Frontend
+sources live in `web/` and use strict TypeScript; `mise run web-dev` starts Vite
+with an API proxy to Uvicorn on port 8000. `web/.npmrc` sets
+`min-release-age=3` so npm refuses packages published in the last three days
+(the lockfile also pins patched transitive dev dependencies). Node/npm are
+build-time dependencies only—deployment does not need Node, and the API/CLI
+work without building the frontend.
+
+The frontend API client/SDK is generated from the FastAPI OpenAPI schema. After
+changing API routes or schemas, regenerate the checked-in contract and client:
+
+```bash
+mise run api-generate   # writes web/openapi.json + web/src/api/generated/
+```
+
+`uv run zplly openapi --check web/openapi.json` and
+`npm --prefix web run api:check` verify both are current; CI runs both.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs format, lint, type checks, and
 tests on Python 3.12 and 3.13 (x86_64), builds the wheel and sdist, verifies a
@@ -338,13 +357,17 @@ first and adjust `python3.12` below if needed.
 On the development machine:
 
 ```bash
+mise run web-build   # builds the UI into zplly/web_static/
 uv build
 # produces dist/zplly-<version>-py3-none-any.whl
 scp dist/zplly-*.whl target:/tmp/
 ```
 
 The wheel is pure Python; it contains no platform-specific code. The
-`[server]` extra installs FastAPI, Pydantic, and Uvicorn.
+`[server]` extra installs FastAPI, Pydantic, and Uvicorn. Building the frontend
+first bundles the management UI assets; without `mise run web-build`, the wheel
+still works as an API/CLI server and `/` shows a build hint. Release wheels and
+container images include the built UI.
 
 #### 2. Create the service user and virtual environment
 
@@ -526,6 +549,29 @@ the loss) before restarting, update any changed templates in
 `/var/lib/zplly/api_keys.toml` (the key file and state directory are not
 touched by package upgrades).
 
+## Management UI
+
+The server serves the built React + strict TypeScript management UI
+same-origin after the API routes (built assets live in `zplly/web_static/` and
+ship in release wheels/container images). The current foundation layer provides
+the browser API-key authentication flow, app shell/navigation, and screen
+placeholders; template CRUD, printer/job views, and print forms follow in the
+next stack layers.
+
+- Open `/` in a browser (or use `mise run web-dev` and `http://localhost:5173`
+  during development; Vite proxies `/api`, `/healthz`, and `/openapi.json` to
+  Uvicorn so CORS is unnecessary).
+- Enter an API key created with `zplly apikey create` (for example an `admin`
+  key for template editing). The key is verified with `/api/v1/auth/me`.
+- The key is kept in memory by default. "Remember key on this device" is
+  opt-in and stores it in `localStorage`; "Forget key" clears it and the query
+  cache. A rejected key (`401`) clears stored auth and returns to the key
+  screen.
+- The UI loads no CDN assets and is served with a self-only Content Security
+  Policy. Swagger UI at `/docs` remains available and loads its own CDN assets.
+- If the frontend has not been built in a source checkout, `/` returns a build
+  hint pointing to `/docs` while the API/CLI continue to work normally.
+
 ## REST API
 
 All application endpoints are under `/api/v1` and require
@@ -535,6 +581,7 @@ public. Errors use `{"error": {"code": "...", "message": "..."}}`.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/healthz` | Liveness (printer offline does not make the server unhealthy). |
+| `GET` | `/api/v1/auth/me` | Authenticated key name and scopes (any valid key), used by the UI. |
 | `POST` | `/api/v1/print` | Render a template and enqueue a print job; optional `cut` after the label (`202`). |
 | `POST` | `/api/v1/print/batch` | Render ordered labels as one batch job; optionally cut after the last label (`202`). |
 | `GET` | `/api/v1/jobs` | Recent jobs; filters `printer`, `status`; `limit` 1–500 (default 100). |
@@ -571,6 +618,9 @@ Scopes:
 | `admin` | Superset of `print` and `read`, plus `calibrate`, `test-print`, and template create/update/delete |
 
 - Send keys as `Authorization: Bearer zplly_...`.
+- The management UI accepts a key in the browser (verified via
+  `/api/v1/auth/me`), keeps it in memory unless "Remember key on this device"
+  is enabled, and sends it only in the same-origin `Authorization` header.
 - In Swagger UI (`/docs`), click **Authorize** (top right), paste the raw key
   (without the `Bearer ` prefix), and confirm. The lock icons apply it to
   **Try it out** requests; `persistAuthorization` keeps it across reloads in

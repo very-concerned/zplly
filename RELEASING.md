@@ -20,9 +20,14 @@ an ancestor of `main`:
    attestations.
 
 The release workflow runs the same checks as CI before building, then publishes
-the exact artifacts built in that workflow. `SHA256SUMS` is attached to the
-GitHub Release only; the PyPI job removes it before uploading because the PyPI
-publisher rejects non-distribution files in `packages-dir`.
+the exact artifacts built in that workflow. This includes building the React
+management UI (`npm ci --prefix web && npm --prefix web run check`, which also
+runs `vite build`) before `uv build`; the built assets land in
+`zplly/web_static/` and are included in the wheel and sdist. The workflow
+verifies both distributions contain `web_static/index.html` and an asset bundle.
+`SHA256SUMS` is attached to the GitHub Release only; the PyPI job removes it
+before uploading because the PyPI publisher rejects non-distribution files in
+`packages-dir`.
 
 ## One-time repository setup
 
@@ -37,6 +42,7 @@ Create a branch ruleset targeting `main`:
 - Require status checks to pass:
   - `Test (Python 3.12, x86_64)`
   - `Test (Python 3.13, x86_64)`
+  - `Web checks`
   - `Build distributions`
   - `Test (Python 3.12, arm64 emulated)`
 - Require branches to be up to date before merging.
@@ -133,8 +139,10 @@ docker buildx imagetools inspect ghcr.io/very-concerned/zplly:0.2.0
 ## Container usage
 
 The image runs `zplly serve` as an unprivileged user and expects config at
-`/etc/zplly/zplly.toml`. Build the wheel first (`uv build`), then the image
-locally with `docker build -t zplly .`; release images are built in CI.
+`/etc/zplly/zplly.toml`. Build the frontend first (`mise run web-build`), then
+build the wheel (`uv build`), then the image locally with
+`docker build -t zplly .`; release images are built in CI and include the UI
+assets through the wheel.
 
 For the container, set `[server] host = "0.0.0.0"` in the config so Uvicorn
 listens inside the container network namespace; publish the port only on host

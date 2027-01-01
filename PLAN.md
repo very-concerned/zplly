@@ -50,12 +50,16 @@ queue instead of network printers and on-disk job history.
 - A pure-Python project wheel with no native code of our own. Dependencies are
   split into `zplly[server]` (FastAPI, Pydantic, Uvicorn) and `zplly[client]`
   (currently stdlib-only).
+- Management UI (post-0.2): a React + strict TypeScript single-page app served
+  same-origin by the server, built around the OpenAPI schema, with template CRUD
+  and printer/job visibility. See section 7.
 
 ### Explicit non-goals for the first release
 
-- Web UI, CORS, and multi-user management. API-key authentication and scopes
-  are implemented for `/api/v1`; management endpoints and UI scoping remain
-  future work.
+- CORS, public multi-user login, server-side browser sessions, and API-key
+  management through the UI. The management UI uses browser-supplied bearer
+  keys and same-origin requests; keys are still created/revoked with the CLI.
+  Printer editing remains config-file-managed.
 - Persistent job queue/history. Queue and completed-job records disappear on
   restart, by design.
 - Label preview rendering (Labelary or otherwise). The service makes no
@@ -97,12 +101,16 @@ removes meaningful complexity or risk, and keep the runtime set small.
 - `httpx2` (pure Python, dev-only) is used for FastAPI's `TestClient` so API
   tests do not need a hand-written ASGI helper. Current Starlette deprecates
   the older `httpx` package for `TestClient`; nothing else is currently needed;
-  see section 9.
+  see section 10.
 - USB access uses only stdlib `os`/`sysfs` calls into the kernel `usblp`
   driver. No `pyusb`/`libusb` and no helper binaries.
 - `mise` and `uv` are development conveniences only. Deployment only needs
   Python 3.12+ and `pip`/a venv (or an equivalent installer). `uv.lock` is
   committed for reproducible development, not required at runtime.
+- The management UI adds Node/npm tooling as a **development and release-build**
+  dependency only. Built static assets ship in the wheel/container; there is no
+  Node runtime in production, no CDN dependency for the UI, and no extra Python
+  runtime dependency.
 - The server must run as exactly **one process**. Multiple Uvicorn workers
   would each own a separate in-memory queue and race to open the same device.
 
@@ -138,13 +146,16 @@ Main components, all inside the `zplly` package:
 | `jobs` | In-memory job records, per-printer FIFO queues, worker state machines. |
 | `printers.base` | Backend protocol: discover available devices/availability and write a job, with typed outcomes and errors. |
 | `printers.usb` | Linux `usblp` backend: enumerate sysfs devices, match printers, and write `/dev/usb/lp*` without blocking the event loop. |
-| `api` | FastAPI app factory, Pydantic request/response models, HTTP error mapping. |
-| `cli` | `zplly serve`, `zplly doctor`, `zplly version`, using `argparse`. |
+| `api` | FastAPI app factory, Pydantic request/response models, HTTP error mapping, and same-origin static serving of the built UI. |
+| `cli` | `zplly serve`, `zplly doctor`, `zplly version`, `zplly openapi`, using `argparse`. |
+| `web` (source only) | React + strict TypeScript SPA source, built with Vite; generated API types come from the server's OpenAPI schema. Not imported by Python at runtime. |
 
 Domain objects and core logic use stdlib dataclasses and protocols, not Pydantic
 models. Pydantic stays at the HTTP boundary. Printer backends are interfaces so
 queue behaviour can be tested without hardware and future network or other-OS
-backends can be added without touching the queue or API.
+backends can be added without touching the queue or API. The React UI is a
+separate build-time artifact; the Python server serves its static output from
+the same origin, so browser requests see one origin and CORS stays disabled.
 
 ### Request flow
 
@@ -390,6 +401,7 @@ makes no outbound requests.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/healthz` | Liveness only. A missing printer does **not** make the server unhealthy. |
+| `GET` | `/api/v1/auth/me` | Authenticated key name and effective scopes (any valid key). Used by the UI to verify a key and gate actions. |
 | `POST` | `/api/v1/print` | Render a template and enqueue a print job. |
 | `POST` | `/api/v1/print/batch` | Render ordered single-label items as one batch job; optional `cut` after the final label (`kind: batch`). |
 | `GET` | `/api/v1/jobs` | List recent jobs, optionally filtered by printer/status, bounded by `limit`. |
@@ -456,10 +468,264 @@ calibration.
   config containing `api_key` is group/world-accessible.
 - Tokens are never logged or returned by the API. The server still binds to
   `127.0.0.1` by default; TLS belongs at a reverse proxy for remote exposure.
-  The future React UI will be served same-origin, so CORS is not enabled by
-  default.
+  The React UI is served same-origin, so CORS is not enabled by default; CORS
+  remains an explicit non-goal for browser key authentication. See section 7.5
+  for how the UI handles keys.
 
-## 7. Configuration and CLI (draft)
+## 7. Web management UI
+
+The management UI is a React + TypeScript single-page application (SPA) served
+same-origin by the existing FastAPI process. The REST API and CLI remain fully
+usable without it. The UI is built at development/release time with Vite and
+ships as static assets in the wheel and container image; production runs no
+Node process, makes no outbound requests, and loads no CDN assets.
+
+### 7.1 Scope and non-goals
+
+The initial UI is the management surface for the existing API, with template
+CRUD as the first complete workflow:
+
+| Route | Scope | Purpose |
+| --- | --- | --- |
+| `/auth` | none (local screen) | Enter/verify an API key, choose whether to remember it, sign out. |
+| `/templates` | `read` | Template list with ID, name, dimensions metadata, description, placeholders. |
+| `/templates/new` | `admin` | Create a template (ID, metadata, ZPL). |
+| `/templates/:id` | `read` | Template detail/source ZPL; edit/delete actions require `admin`. |
+| `/printers` | `read` (actions `admin`) | Printer status/cards, queue depth, media profile, cutter flag, error; calibrate and test-print actions. |
+| `/jobs` and `/jobs/:id` | `read` (cancel `print`) | Recent jobs with filtering, state/error details, polling, cancel queued jobs. |
+| `/print` | `print` | Single-label and batch print forms driven by template placeholders and printer cutter capability. |
+
+Out of scope for the initial UI:
+
+- Printer editing (still TOML/config-file managed) and API-key
+  creation/revocation (still `zplly apikey` CLI managed; server key reload still
+  requires restart).
+- Label preview rendering or any external preview service.
+- Server-side sessions, cookies, login users, and CORS.
+- Persisting job history or reprinting old jobs (the server intentionally does
+  not retain submitted data or rendered ZPL).
+
+### 7.2 Repository, build, and serving
+
+- Add a top-level `web/` directory (sibling to `zplly/`) containing the SPA
+  source, `package.json`, committed `package-lock.json` (with `min-release-age=3`
+  in `web/.npmrc` plus patched transitive dev-dependency overrides), Vite/
+  TypeScript/ESLint configuration, and tests. `node_modules/`, any legacy
+  `web/dist/`, and the generated `zplly/web_static/` output are ignored by git.
+- Pin Node LTS and npm in `.mise.toml`; add tasks for web setup (`npm ci`),
+  dev server, build, format/lint/typecheck, tests, and API generation. Node is a
+  development/CI/release-build dependency only.
+- Vite builds directly into `zplly/web_static/`, which Hatchling includes in
+  the wheel package and (via build artifacts) in the sdist. CI and release
+  builds run `npm ci && npm run build` before `uv build`; a source build without
+  the frontend still succeeds as an API/CLI-only package (the server shows the
+  build hint at `/`), and a build check verifies release wheel/sdist assets plus
+  the client-only install still has no Python server dependencies.
+- FastAPI serves the SPA same-origin after the API routes:
+  - `GET /assets/*` serves hashed Vite assets with immutable caching;
+    `index.html` is served with no-cache semantics.
+  - Non-API `GET` routes such as `/templates/:id` fall back to `index.html` for
+    client-side routing. Unknown `/api/v1/*` paths keep returning JSON errors.
+  - `/healthz`, `/docs`, `/redoc`, and `/openapi.json` retain their existing
+    behavior (Swagger UI's CDN assets remain a separate exception to the no-
+    external-requests rule; the management UI itself never loads the CDN).
+  - UI responses set a restrictive CSP (`default-src 'self'; script-src 'self';
+    style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src
+    'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`) plus
+    `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
+  - If assets have not been built in a source checkout, the API still starts;
+    `/` returns a clear build hint (or links to `/docs`) and the server logs a
+    warning instead of failing startup.
+- Local development uses the Vite dev server with a proxy for `/api`,
+  `/healthz`, and `/openapi.json` to Uvicorn, so there is no CORS requirement in
+  development either. Production uses the static files packaged in the wheel.
+
+### 7.3 TypeScript, linting, and frontend tests
+
+- Use React function components with StrictMode, Vite, React Router
+  (`react-router` v8+), TanStack Query for server state, React Hook Form + Zod
+  for typed forms, and CSS Modules
+  with CSS custom properties for a small accessible design system. No
+  component/font/icon CDN; icons are local inline SVG components.
+- TypeScript is configured with the strictest practical set: `strict`,
+  `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`,
+  `noImplicitOverride`, `noImplicitReturns`, `noFallthroughCasesInSwitch`,
+  `noPropertyAccessFromIndexSignature`, `noUnusedLocals`,
+  `noUnusedParameters`, `useUnknownInCatchVariables`, `verbatimModuleSyntax`,
+  `allowUnreachableCode: false`, `allowUnusedLabels: false`, and
+  `skipLibCheck: true` because third-party packages (including the code
+  generator's declarations) are not strict-clean. All source files are
+  `.ts`/`.tsx`; no JavaScript source.
+- ESLint uses the flat config with `typescript-eslint` type-aware
+  `strictTypeChecked` and `stylisticTypeChecked` rule sets, React Hooks rules,
+  and explicit bans on `any`, unsafe member access, floating promises, and
+  non-null assertions in hand-written code. Prettier handles formatting.
+  `tsc --noEmit`/project build type-checking is a required check.
+- No hand-written `any`; unknowns are narrowed with type guards (for example
+  parsing the API error envelope), discriminated unions are handled with
+  exhaustive `switch`/`never` checks, and component props are explicitly typed.
+  Generated OpenAPI client files are excluded from lint rules and carry a
+  generated `// @ts-nocheck` header because `@hey-api/openapi-ts` output is not
+  `exactOptionalPropertyTypes`-clean; hand-written code remains strict and
+  consumes the generated types. Npm installs enforce a three-day minimum
+  release age (`min-release-age=3` in `web/.npmrc` and user npm config).
+- Tests use Vitest + React Testing Library + `user-event` + MSW. MSW handlers
+  are typed against the generated OpenAPI paths/response types so test fixtures
+  cannot drift from the contract. Component tests cover auth gating and storage,
+  401/403 handling, template CRUD forms/server validation, polling behavior, and
+  destructive confirmations. A Playwright smoke test for auth + template CRUD
+  can be added with the template CRUD UI layer.
+
+### 7.4 OpenAPI-driven API layer
+
+All UI HTTP interactions are generated from the server's OpenAPI schema; there
+are no hand-maintained DTOs or ad-hoc `fetch` calls.
+
+- Add a backend `zplly openapi --output PATH` command and `--check PATH` mode.
+  It builds the FastAPI OpenAPI schema deterministically (without starting
+  workers or requiring real printers/keys) and writes pretty-printed JSON. A
+  Python test verifies the schema includes the bearer security scheme, error
+  envelope/status responses, and every `/api/v1` operation.
+- Add `GET /api/v1/auth/me`, requiring any valid bearer key (no particular
+  scope), returning the key `name` and effective `scopes`. This lets the UI
+  verify a key and decide which admin/print controls to enable without needing
+  the `read` scope just to test authentication.
+- Check in the canonical `web/openapi.json` and generate the typed client, SDK,
+  and model files under `web/src/api/generated/` with `@hey-api/openapi-ts`
+  (pinned exact version) from that file. Generated files are committed and
+  reviewed like lockfiles; no generated type is edited by hand.
+- Use the generated fetch client + SDK (built into the generated output) rather
+  than hand-written fetch calls. A thin typed `apiClient` module configures its
+  `auth`/interceptors from the auth store and wraps SDK calls to:
+  - attach the current `Authorization: Bearer <key>` header from the auth store,
+  - parse the typed `{error: {code, message}}` envelope with a type guard into a
+    typed `ApiError` (status + code + message),
+  - route 401 responses through the auth-actions callback (clear key/cache,
+    return to `/auth`) and expose 403/409/422/5xx errors to screens.
+- Scripts: `npm run api:generate` regenerates the generated client from
+  `web/openapi.json`; `npm run api:check` regenerates into a temp directory and
+  fails on drift. CI runs `zplly openapi --check web/openapi.json` and
+  `npm run api:check`, so any backend API change and its checked-in schema/types
+  must land together.
+- TanStack Query owns server state with query keys built from generated path
+  parameters and query objects. Mutations invalidate specific template/job
+  queries. Printers and active jobs poll with `refetchInterval` (and stop in
+  background); terminal jobs stop polling. Auth state is not cached in query
+  data; clearing auth also clears the QueryClient cache.
+
+### 7.5 Authentication in the browser
+
+A browser-configured bearer API key is a reasonable fit for this self-hosted,
+same-origin, single-operator tool; it is not a server-side login system and does
+not require cookies or CORS. It reuses the existing API-key model rather than
+introducing a second authentication mechanism. The trade-off is that a token
+accessible to JavaScript is exposed if the page has an XSS bug or the browser
+profile is compromised; we mitigate that with CSP, React escaping, no untrusted
+HTML, no external scripts, and an explicit opt-in for persistence.
+
+Flow and storage rules:
+
+- On first load (or after logout) `/auth` asks for an API key. The input is
+  masked with a show/hide toggle, `autocomplete="off"`, and is never placed in a
+  URL, query string, log, cache key, or error message.
+- Submitting the key calls `GET /api/v1/auth/me` with
+  `Authorization: Bearer <key>` to verify it and obtain the key name and
+  scopes. Only after success does the app enter the shell.
+- By default the key lives only in memory (React auth context); reloading
+  requires re-entering it. A checkbox "Remember key on this device" (off by
+  default) persists it in `localStorage` under a versioned key (for example
+  `zplly.ui.apiKey.v1`). The screen warns that anyone with access to the
+  browser profile can read a remembered key and recommends HTTPS whenever the
+  server is reachable remotely. "Forget key" clears memory, `localStorage`, and
+  the QueryClient cache, then navigates to `/auth`.
+- If a remembered key exists on startup, it is verified with `/auth/me`; an
+  invalid/revoked key is cleared from memory and storage and the user is sent
+  to `/auth`. Any authenticated request returning `401 unauthorized` triggers
+  the same clear-and-reauth flow (guarding against loops). `403
+  insufficient_scope` keeps the key and shows an inline permission message;
+  admin/print controls are hidden or disabled based on `/auth/me` scopes.
+- No key is sent anywhere except the same-origin `/api/v1` Authorization header.
+  No cookies, CSRF tokens, or server-side sessions are introduced. If the
+  project later adds multi-user accounts or stronger session protection, an
+  HttpOnly cookie session can replace the browser-held key without changing the
+  REST API's bearer-key model for CLI/API clients. For remote deployments, TLS
+  at a reverse proxy remains required so the key is not sent in cleartext.
+- Key creation/revocation remains in `zplly apikey`; the UI explains this and
+  does not attempt to manage the key file.
+
+### 7.6 Screens and behaviour
+
+- **Auth gate:** centered key form with verification loading/error states,
+  remember checkbox, and a short explanation of where the key is stored.
+- **App shell:** top navigation (Printers, Templates, Jobs, Print), current key
+  name/scopes and Forget key action, responsive layout, accessible focus and
+  keyboard navigation, and a light/dark color scheme via CSS variables.
+- **Printers:** cards/table with status badge, device path, pending jobs, last
+  seen, error code/message, media profile, and cutter capability. Admin-only
+  Calibrate and Test print actions show explicit confirmations (calibration
+  feeds labels) and surface job completion/errors. No printer editing.
+- **Templates (primary CRUD workflow):** list/search with metadata and
+  placeholders; detail with source ZPL in escaped `<pre>`; create/edit form for
+  ID (create only), name, description, width/height/gap metadata, and ZPL;
+  delete confirmation. Show API `invalid_template`/`validation_error` messages
+  near the form, preserve input on failure, and invalidate list/detail caches
+  after mutations. Placeholders are shown from the server response; no local
+  ZPL preview is attempted.
+- **Jobs:** table with job ID/reference/template/kind/item count/printer/status/
+  timestamps/error and printer/status filters; detail view; cancel queued jobs
+  when permitted; polling only while jobs are queued/sending and page is
+  visible.
+- **Print:** template selection drives placeholder inputs; printer selection
+  exposes cut only when the printer reports `cutter_enabled`; optional
+  reference; submit then link to/track the resulting job. Batch mode adds an
+  ordered item list (1–100) with the same data-entry component and a single cut
+  option. Server validation remains authoritative; client checks mirror basic
+  required/type constraints for usability.
+- **Common states:** loading skeletons/spinners, empty states, inline error
+  banners, toast/status messages, and typed confirmation dialogs for delete,
+  cancel, calibrate, and test print. No optimistic updates for destructive
+  template operations.
+
+### 7.7 Development, CI, and release integration
+
+- `.mise.toml` gains Node LTS, `setup` runs `npm ci` after Python sync,
+  `web-dev`, `web-build`, `web-check` (format/lint/typecheck/tests/API drift/
+  type build), and `api-generate` tasks. `mise run check` runs Python checks
+  plus web checks; Python-only workflows continue to work without Node.
+- CI adds a `web` job (Node + Python/uv for schema export) that runs the
+  OpenAPI drift check, `npm ci`, format/lint/typecheck/tests, and `npm run
+  build`. The distribution build job builds the web assets first, runs `uv
+  build`, verifies wheel/sdist contents include the UI assets, and re-runs the
+  client-only install check (still no FastAPI/Pydantic imported). The emulated
+  arm64 job remains focused on the Python suite/wheel install.
+- Release workflow builds the UI before `uv build`, preserving checksums,
+  attestations, PyPI trusted publishing, and the multi-arch GHCR image; the
+  container automatically includes the built assets through the wheel.
+- README/RELEASING docs gain UI build/development instructions and note that
+  the API/CLI work without building the frontend.
+
+### 7.8 Planned PR stack layers
+
+The current stack is `main <- feature/template-metadata-crud <-
+feature/web-ui-foundation`. Build upward in reviewable layers, rebasing each
+new layer onto the previous one:
+
+1. `feature/template-metadata-crud` — template metadata + admin CRUD API
+   (complete, bottom layer).
+2. `feature/web-ui-foundation` — `/api/v1/auth/me`, `zplly openapi`, static
+   serving/security headers, `web/` tooling and OpenAPI type generation, auth
+   store/screen, app shell, tests, and CI/release/mise integration.
+3. `feature/template-crud-ui` — templates list/detail/create/edit/delete
+   screens and component/e2e tests.
+4. `feature/printers-jobs-ui` — printer dashboard/actions, jobs list/detail/
+   cancel, and polling.
+5. `feature/print-ui` — single and batch print forms with dynamic placeholder
+   inputs and cut options.
+
+Layers may be adjusted before implementation, but foundation/contract work
+stays below screens that depend on it.
+
+## 8. Configuration and CLI (draft)
 
 Configuration is read once at startup from a TOML file passed with
 `zplly serve --config PATH` (default: `zplly.toml` in the working directory).
@@ -512,7 +778,8 @@ CLI uses `argparse`; no extra CLI framework is added for it. Subcommands:
 `serve` (starts Uvicorn programmatically, single worker), `doctor`, `calibrate`
 and `test-print` (clients of the running server, using the local config's
 host/port so the server can serialize them with print jobs), `print`,
-`validate-config`, and `version`.
+`validate-config`, `openapi` (export/check the deterministic OpenAPI schema for
+the frontend contract; requires the `server` extra), and `version`.
 
 `zplly print` talks to any reachable server and reads optional defaults from
 `$XDG_CONFIG_HOME/zplly/config.toml` (falling back to
@@ -534,7 +801,7 @@ manages the server key file and needs no running server.
 The command returns after the server accepts the job unless `--wait` is given;
 `--wait` exits non-zero unless the job reaches `completed`.
 
-## 8. Security and privacy
+## 9. Security and privacy
 
 - Default bind address is loopback; no unauthenticated public deployment.
 - Request data is untrusted text: ZPL-safe escaping and field-only placeholder
@@ -546,15 +813,23 @@ The command returns after the server accepts the job unless `--wait` is given;
   data, or secrets. Rendered content is kept only while a job is pending.
 - The service makes no outbound network requests in v1. The interactive
   Swagger docs are enabled; their browser-side CDN assets are the one accepted
-  external request and carry no label data. No preview service is called, so
-  label data cannot leave the host; any future preview integration must be
-  explicitly opt-in.
+  external request and carry no label data. The management UI itself is served
+  only same-origin with a self-only CSP and no external fonts/scripts/assets.
+  No preview service is called, so label data cannot leave the host; any future
+  preview integration must be explicitly opt-in.
 - API keys are enforced on all `/api/v1` routes, stored only as hashes, and
   scoped; calibration/test-print require `admin`. Key files and client configs
   holding `api_key` should be mode `0600`; tokens are never logged. TLS
   termination is still expected at a reverse proxy for remote exposure.
+- The browser UI keeps the bearer key in memory by default; optional
+  `localStorage` persistence is explicit opt-in with a shared-browser warning,
+  and forgetting the key or receiving `401` clears both the key and the in-memory
+  query cache. The key is only sent in the same-origin `Authorization` header
+  (never URLs/logs), with no CORS and no cookies. CSP, React escaping, and the
+  absence of untrusted HTML/external scripts are the XSS mitigations; see
+  section 7.5 for the full threat model and future HttpOnly-session option.
 
-## 9. Tooling, typing, and tests
+## 10. Tooling, typing, and tests
 
 - **Python:** 3.12+; use modern typing syntax and `StrEnum`/dataclasses where
   they fit.
@@ -597,8 +872,13 @@ The command returns after the server accepts the job unless `--wait` is given;
   `usblp` binding, and behavior when CUPS holds the device. CI runs lint,
   type checks, and tests on Linux; arm64 verification is the same pure-Python
   test suite plus the target-hardware smoke test.
+- **Web UI:** strict TypeScript, type-aware ESLint, Prettier, Vitest/RTL/MSW,
+  OpenAPI schema drift checks, and Vite production build; see section 7.3 for
+  the exact compiler/lint/test configuration and section 7.7 for CI/release
+  integration. Python unit tests use fixture static assets and do not require
+  Node; the `web` CI job and distribution build own frontend checks.
 
-## 10. Suggested implementation order
+## 11. Suggested implementation order
 
 1. **Scaffold and contracts** — package layout, `pyproject.toml`, `.mise.toml`,
    `uv.lock`, config loader, template loader, typed domain models, renderer
@@ -619,12 +899,24 @@ The command returns after the server accepts the job unless `--wait` is given;
    future work. Native `.deb`/`.rpm` packages are intentionally deferred.
 5. **Template metadata and CRUD** — optional dimensions metadata and admin
    create/replace/delete endpoints with atomic TOML persistence, as groundwork
-   for the management UI. Printer management stays config-file based.
-6. **Later** — printer CRUD, management UI, an explicitly opt-in preview
-   integration, network (TCP 9100) backend, reprint/history features if they
-   are still wanted.
+   for the management UI. Printer management stays config-file based. (Done on
+   `feature/template-metadata-crud`.)
+6. **Web UI foundation** — `/api/v1/auth/me`, deterministic `zplly openapi`
+   schema export, same-origin static serving/security headers, `web/` tooling
+   with strict TypeScript and OpenAPI type generation, browser key auth flow,
+   app shell, and CI/release/mise integration. (Current stack layer:
+   `feature/web-ui-foundation`.)
+7. **Template CRUD UI** — template list/detail/create/edit/delete screens with
+   generated request/response types, validation/error display, and tests.
+8. **Printers and jobs UI** — printer status/dashboard and maintenance actions,
+   job list/detail/cancel with polling.
+9. **Print UI** — single and batch print forms with dynamic placeholder fields,
+   printer cutter-aware cut options, and job tracking.
+10. **Later** — printer CRUD, API-key management UI, an explicitly opt-in
+    preview integration, network (TCP 9100) backend, reprint/history features
+    if they are still wanted.
 
-## 11. Review decisions
+## 12. Review decisions
 
 1. **Platforms and backend boundary:** Linux x86_64/aarch64 is the only target
    for v1, with Arch Linux for development and Raspberry Pi OS/Debian-like
@@ -644,21 +936,37 @@ The command returns after the server accepts the job unless `--wait` is given;
    driver. Physical confirmation and status queries are out of scope for v1.
 5. **Preview and external requests:** the service makes no external service
    requests and v1 includes no preview. Swagger docs are enabled; their
-   browser-loaded CDN assets are the accepted exception. Any later preview
-   integration must be explicitly opt-in.
+   browser-loaded CDN assets are the accepted exception. The management UI
+   loads no external assets. Any later preview integration must be explicitly
+   opt-in.
+6. **Management UI authentication:** use a browser-configured bearer API key
+   rather than server-side sessions/cookies/CORS. Keys are kept in memory by
+   default; "Remember key on this device" is explicit opt-in to `localStorage`
+   with a warning, and forget/401 clears key and query cache. This matches the
+   existing API model and is acceptable for a loopback/self-hosted admin tool
+   with CSP and no external assets; an HttpOnly session can be added later if
+   multi-user account management is introduced.
+7. **Frontend architecture:** React + Vite + strictest practical TypeScript,
+   ESLint type-aware rules + Prettier, TanStack Query for server state, React
+   Router, React Hook Form + Zod, and CSS Modules without a CDN/UI kit. All HTTP
+   calls go through the typed fetch client/SDK generated by
+   `@hey-api/openapi-ts` from the checked-in FastAPI OpenAPI schema; the schema
+   and generated output are drift-checked in CI. Node is a build/dev-only
+   dependency; FastAPI serves built assets same-origin.
 
 There are no open design questions blocking implementation. Remaining
 unknowns are hardware/runtime behaviours (power cycling, unplugging mid-job,
 `O_NONBLOCK` writes, and actual print output), which are part of milestone 3.
 
-## 12. Notes on the reference project
+## 13. Notes on the reference project
 
 `zpl-rest` is useful for its interaction model: printers and labels are
 resources, a print request names a template plus data, and job status is
 observable. We keep those ideas and the optional client job reference.
 
-We deliberately diverge on the implementation: no Node/Express, no JSON-file
-database, no UI/WebSocket server, no network-only printer transport, no
-implicit Labelary calls, no Mustache engine, and no raw text substitution.
-`zplly` is a smaller, typed, single-purpose Python service whose reliability
-work goes into the local queue and USB backend instead.
+We deliberately diverge on the implementation: no Node/Express runtime, no
+JSON-file database, no separate UI/WebSocket server (the React UI is static
+assets served by FastAPI), no network-only printer transport, no implicit
+Labelary calls, no Mustache engine, and no raw text substitution. `zplly` is a
+smaller, typed, single-purpose Python service whose reliability work goes into
+the local queue and USB backend instead.

@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from zplly.auth import ApiKeyIdentity, Scope
 from zplly.config import MediaConfig, MediaTracking
 from zplly.jobs import BlockedReason, JobKind, JobStatus, JobView
 from zplly.manager import CalibrationResult, PrinterView
@@ -25,6 +26,18 @@ class ErrorResponse(BaseModel):
 
 class HealthResponse(BaseModel):
     status: Literal["ok"] = "ok"
+
+
+class AuthIdentityResponse(BaseModel):
+    name: str
+    scopes: list[Scope]
+
+    @classmethod
+    def from_identity(cls, identity: ApiKeyIdentity) -> AuthIdentityResponse:
+        return cls(
+            name=identity.name,
+            scopes=sorted(identity.scopes, key=lambda item: item.value),
+        )
 
 
 class PrintRequest(BaseModel):

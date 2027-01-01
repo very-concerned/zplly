@@ -87,6 +87,7 @@ class ApiAuthTests(unittest.TestCase):
         self.assertEqual(client.get("/healthz").status_code, 200)
 
         protected_requests: list[tuple[str, str, dict[str, object] | None]] = [
+            ("GET", "/api/v1/auth/me", None),
             ("GET", "/api/v1/jobs", None),
             ("GET", "/api/v1/jobs/missing", None),
             ("DELETE", "/api/v1/jobs/missing", None),
@@ -146,6 +147,22 @@ class ApiAuthTests(unittest.TestCase):
             headers={"Authorization": "Basic dXNlcjpwYXNz"},
         )
         self.assertEqual(bad_scheme.status_code, 401)
+
+    def test_auth_me_returns_identity_for_any_scope(self) -> None:
+        cases = [
+            (ADMIN_TOKEN, "admin", ["admin"]),
+            (PRINT_TOKEN, "print", ["print"]),
+            (READ_TOKEN, "read", ["read"]),
+        ]
+        for token, expected_name, expected_scopes in cases:
+            with self.subTest(token=expected_name):
+                client = self.make_client(token=token)
+                response = client.get("/api/v1/auth/me")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(
+                    response.json(),
+                    {"name": expected_name, "scopes": expected_scopes},
+                )
 
     def test_print_scope(self) -> None:
         self.backend.set_offline("shipping")
@@ -220,6 +237,7 @@ class ApiAuthTests(unittest.TestCase):
     def test_read_scope(self) -> None:
         client = self.make_client(token=READ_TOKEN)
         for path in [
+            "/api/v1/auth/me",
             "/api/v1/jobs",
             "/api/v1/printers",
             "/api/v1/printers/shipping",

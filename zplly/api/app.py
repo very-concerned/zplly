@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import cast
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -16,28 +18,37 @@ from zplly.api.errors import error_response, map_domain_error
 from zplly.api.middleware import RequestSizeLimitMiddleware
 from zplly.api.routes import router
 from zplly.api.schemas import ErrorResponse
+from zplly.api.static import add_ui_routes, resolve_web_assets
 from zplly.auth import ApiKeyStore, load_key_store
+from zplly.config import AuthConfig, Config, QueueConfig, ServerConfig, TemplatesConfig
 from zplly.errors import AuthenticationError, ZpllyError
 from zplly.manager import PrintManager
 
 logger = logging.getLogger(__name__)
 
+# Descriptions are explicit so the generated OpenAPI schema is deterministic
+# across Python versions (HTTPStatus phrases changed between releases).
 _ERROR_RESPONSES: dict[int | str, dict[str, object]] = {
-    400: {"model": ErrorResponse},
-    401: {"model": ErrorResponse},
-    403: {"model": ErrorResponse},
-    404: {"model": ErrorResponse},
-    409: {"model": ErrorResponse},
-    413: {"model": ErrorResponse},
-    422: {"model": ErrorResponse},
-    429: {"model": ErrorResponse},
-    500: {"model": ErrorResponse},
-    502: {"model": ErrorResponse},
-    503: {"model": ErrorResponse},
+    400: {"model": ErrorResponse, "description": "Bad Request"},
+    401: {"model": ErrorResponse, "description": "Unauthorized"},
+    403: {"model": ErrorResponse, "description": "Forbidden"},
+    404: {"model": ErrorResponse, "description": "Not Found"},
+    409: {"model": ErrorResponse, "description": "Conflict"},
+    413: {"model": ErrorResponse, "description": "Payload Too Large"},
+    422: {"model": ErrorResponse, "description": "Unprocessable Entity"},
+    429: {"model": ErrorResponse, "description": "Too Many Requests"},
+    500: {"model": ErrorResponse, "description": "Internal Server Error"},
+    502: {"model": ErrorResponse, "description": "Bad Gateway"},
+    503: {"model": ErrorResponse, "description": "Service Unavailable"},
 }
 
 
-def create_app(manager: PrintManager, *, api_keys: ApiKeyStore | None = None) -> FastAPI:
+def create_app(
+    manager: PrintManager,
+    *,
+    api_keys: ApiKeyStore | None = None,
+    web_assets: Path | None = None,
+) -> FastAPI:
     """Build the FastAPI application around a print manager."""
     if api_keys is None:
         api_keys = load_key_store(manager.config.auth.keys_file)
@@ -70,11 +81,27 @@ def create_app(manager: PrintManager, *, api_keys: ApiKeyStore | None = None) ->
         max_bytes=manager.config.queue.max_request_bytes,
     )
     app.include_router(router)
+    add_ui_routes(app, resolve_web_assets(web_assets))
 
     app.add_exception_handler(ZpllyError, _handle_zplly_error)
     app.add_exception_handler(RequestValidationError, _handle_validation_error)
     app.add_exception_handler(StarletteHTTPException, _handle_http_exception)
     return app
+
+
+def build_openapi_schema() -> dict[str, object]:
+    """Build the FastAPI OpenAPI schema without loading config or starting workers."""
+    config = Config(
+        source_path=Path("zplly.toml").resolve(),
+        server=ServerConfig(),
+        templates=TemplatesConfig(directory=Path("templates").resolve()),
+        queue=QueueConfig(),
+        auth=AuthConfig(keys_file=Path("api_keys.toml").resolve()),
+        printers=(),
+    )
+    manager = PrintManager(config, {}, {})
+    app = create_app(manager, api_keys=ApiKeyStore())
+    return cast("dict[str, object]", app.openapi())
 
 
 async def _handle_zplly_error(_request: Request, exc: Exception) -> JSONResponse:

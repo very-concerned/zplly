@@ -81,6 +81,7 @@ class ApiTests(unittest.TestCase):
         templates: dict[str, Template] | None = None,
         api_keys: ApiKeyStore | None = None,
         headers: dict[str, str] | None = None,
+        web_assets: Path | None = None,
     ) -> TestClient:
         manager = PrintManager(
             config or make_config(make_printer("shipping")),
@@ -90,6 +91,7 @@ class ApiTests(unittest.TestCase):
         app = create_app(
             manager,
             api_keys=TEST_KEY_STORE if api_keys is None else api_keys,
+            web_assets=web_assets,
         )
         request_headers = (
             {"Authorization": f"Bearer {TEST_API_KEY}"} if headers is None else headers
@@ -120,6 +122,69 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(object_body(response), {"status": "ok"})
 
+    def test_ui_static_serving_and_security_headers(self) -> None:
+        assets = Path(self.enterContext(tempfile.TemporaryDirectory())) / "web"
+        (assets / "assets").mkdir(parents=True)
+        (assets / "index.html").write_text(
+            "<!doctype html><title>zplly ui test</title>",
+            encoding="utf-8",
+        )
+        (assets / "assets" / "app-abc123.js").write_text(
+            "console.log('zplly ui');",
+            encoding="utf-8",
+        )
+        (assets.parent / "secret.txt").write_text("do not serve", encoding="utf-8")
+        client = self.make_client(web_assets=assets)
+
+        root = client.get("/")
+        self.assertEqual(root.status_code, 200)
+        self.assertIn("text/html", root.headers.get("content-type", ""))
+        self.assertIn("zplly ui test", root.text)
+        self.assertIn("default-src 'self'", root.headers.get("content-security-policy", ""))
+        self.assertEqual(root.headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(root.headers.get("referrer-policy"), "no-referrer")
+        self.assertEqual(root.headers.get("x-frame-options"), "DENY")
+        self.assertEqual(root.headers.get("cache-control"), "no-cache")
+
+        fallback = client.get("/templates/shipping")
+        self.assertEqual(fallback.status_code, 200)
+        self.assertIn("zplly ui test", fallback.text)
+        self.assertIn("frame-ancestors 'none'", fallback.headers.get("content-security-policy", ""))
+
+        asset = client.get("/assets/app-abc123.js")
+        self.assertEqual(asset.status_code, 200)
+        self.assertEqual(asset.text, "console.log('zplly ui');")
+        self.assertEqual(
+            asset.headers.get("cache-control"),
+            "public, max-age=31536000, immutable",
+        )
+        self.assertIn("script-src 'self'", asset.headers.get("content-security-policy", ""))
+
+        missing_asset = client.get("/assets/missing.js")
+        self.assertEqual(missing_asset.status_code, 404)
+        self.assertEqual(error_code(object_body(missing_asset)), "not_found")
+        missing_api = client.get("/api/v1/missing")
+        self.assertEqual(missing_api.status_code, 404)
+        self.assertEqual(error_code(object_body(missing_api)), "not_found")
+        traversal = client.get("/assets/..%2F..%2Fsecret.txt")
+        self.assertEqual(traversal.status_code, 404)
+        self.assertNotIn("do not serve", traversal.text)
+
+        docs = client.get("/docs")
+        self.assertEqual(docs.status_code, 200)
+        self.assertIn("swagger", docs.text.lower())
+        self.assertNotIn("zplly ui test", docs.text)
+
+    def test_missing_ui_assets_returns_build_hint(self) -> None:
+        missing = Path(self.enterContext(tempfile.TemporaryDirectory())) / "missing"
+        client = self.make_client(web_assets=missing)
+        root = client.get("/")
+        self.assertEqual(root.status_code, 200)
+        self.assertIn("zplly management UI is not built", root.text)
+        self.assertIn("/docs", root.text)
+        self.assertEqual(root.headers.get("cache-control"), "no-store")
+        self.assertEqual(client.get("/api/v1/printers").status_code, 200)
+
     def test_swagger_docs_are_enabled(self) -> None:
         client = self.make_client()
         docs = client.get("/docs")
@@ -133,7 +198,9 @@ class ApiTests(unittest.TestCase):
         schema = object_body(openapi)
         paths = as_object(schema["paths"])
         self.assertIn("/api/v1/print", paths)
+        self.assertIn("/api/v1/auth/me", paths)
         self.assertIn("/healthz", paths)
+        self.assertNotIn("/{full_path}", paths)
         components = as_object(schema["components"])
         security_schemes = as_object(components["securitySchemes"])
         scheme = as_object(security_schemes["ZpllyBearer"])

@@ -29,6 +29,26 @@ def get_api_key_store(request: Request) -> ApiKeyStore:
     return store
 
 
+def _authenticate_request(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None,
+) -> ApiKeyIdentity:
+    if credentials is None:
+        raise AuthenticationError()
+    identity = get_api_key_store(request).authenticate(credentials.credentials)
+    if identity is None:
+        raise AuthenticationError()
+    return identity
+
+
+def require_authenticated(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+) -> ApiKeyIdentity:
+    """Require any valid API key, regardless of scope."""
+    return _authenticate_request(request, credentials)
+
+
 def require_scope(scope: Scope) -> Callable[..., ApiKeyIdentity]:
     """Return a dependency that requires a valid key with ``scope`` (or admin)."""
 
@@ -36,11 +56,7 @@ def require_scope(scope: Scope) -> Callable[..., ApiKeyIdentity]:
         request: Request,
         credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
     ) -> ApiKeyIdentity:
-        if credentials is None:
-            raise AuthenticationError()
-        identity = get_api_key_store(request).authenticate(credentials.credentials)
-        if identity is None:
-            raise AuthenticationError()
+        identity = _authenticate_request(request, credentials)
         if not identity.allows(scope):
             raise PermissionDeniedError(scope.value)
         return identity

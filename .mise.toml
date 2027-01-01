@@ -1,10 +1,14 @@
 [tools]
 python = "3.12"
 uv = "0.14"
+node = "24"
 
 [tasks.setup]
 description = "Create the development virtual environment and install dependencies"
-run = "uv sync --extra server --extra client"
+run = [
+  "uv sync --extra server --extra client",
+  "npm --prefix web ci",
+]
 
 [tasks.format]
 description = "Format Python sources with ruff"
@@ -26,6 +30,56 @@ run = "uv run ty check"
 description = "Run the test suite"
 run = "uv run python -m unittest discover -s tests -t ."
 
+[tasks.web-format]
+description = "Format frontend sources with Prettier"
+run = "npm --prefix web run format"
+
+[tasks.web-format-check]
+description = "Check frontend formatting without modifying files"
+run = "npm --prefix web run format:check"
+
+[tasks.web-lint]
+description = "Lint frontend sources with ESLint"
+run = "npm --prefix web run lint"
+
+[tasks.web-typecheck]
+description = "Type-check frontend sources with tsc"
+run = "npm --prefix web run typecheck"
+
+[tasks.web-test]
+description = "Run frontend tests with Vitest"
+run = "npm --prefix web run test"
+
+[tasks.web-api-check]
+description = "Check generated frontend API code matches web/openapi.json"
+run = "npm --prefix web run api:check"
+
+[tasks.web-build]
+description = "Build the production frontend bundle"
+run = "npm --prefix web run build"
+
+[tasks.web-dev]
+description = "Start the Vite dev server with API proxy"
+run = "npm --prefix web run dev"
+
+[tasks.web-check]
+description = "Run all frontend checks"
+depends = [
+  "web-format-check",
+  "web-lint",
+  "web-typecheck",
+  "web-test",
+  "web-api-check",
+  "web-build",
+]
+
+[tasks.api-generate]
+description = "Regenerate web/openapi.json and the TypeScript client/SDK"
+run = [
+  "uv run zplly openapi --output web/openapi.json",
+  "npm --prefix web run api:generate",
+]
+
 [tasks.check]
 description = "Run all required checks"
-depends = ["format-check", "lint", "typecheck", "test"]
+depends = ["format-check", "lint", "typecheck", "test", "web-check"]
