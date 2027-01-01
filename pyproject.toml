@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "zplly"
-version = "0.2.0"
+version = "0.3.0"
 description = "REST server for rendering ZPL templates and printing to local USB label printers"
 readme = { file = "README.md", content-type = "text/markdown" }
 license = "MIT"
