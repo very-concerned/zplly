@@ -11,6 +11,8 @@ prints the result on a locally attached Zebra-compatible USB label printer.
 - Optional per-printer media profile (label size, resolution, gap/mark/
   continuous tracking, fine alignment offsets) with calibration and built-in
   test-print commands.
+- Optional cutter-enabled batch printing: print ordered labels as a strip and
+  cut once after the batch without per-label cuts or empty feed labels.
 - In-memory FIFO queue per printer; jobs wait while the printer is off or
   unplugged and resume when it comes back.
 - REST API, interactive Swagger docs, and `zplly doctor` diagnostics.
@@ -105,6 +107,9 @@ dpmm = 8                      # 203 dpi = 8 dots/mm
 # gap_mm = 3.0                # optional descriptive metadata
 label_top_dots = 0            # optional; ^LT range -120..120
 left_shift_dots = 0           # optional; ^LS sign/range -9999..9999
+
+[printers.cutter]
+enabled = true                # optional; required for /print-batches
 ```
 
 Queue limits and retention default to the values in `zplly.toml`; unknown keys
@@ -516,6 +521,7 @@ public. Errors use `{"error": {"code": "...", "message": "..."}}`.
 | --- | --- | --- |
 | `GET` | `/healthz` | Liveness (printer offline does not make the server unhealthy). |
 | `POST` | `/api/v1/print` | Render a template and enqueue a print job (`202`). |
+| `POST` | `/api/v1/print-batches` | Render ordered labels, enqueue one cut-after-batch job (`202`). |
 | `GET` | `/api/v1/jobs` | Recent jobs; filters `printer`, `status`; `limit` 1–500 (default 100). |
 | `GET` | `/api/v1/jobs/{id}` | Job status and error details. |
 | `DELETE` | `/api/v1/jobs/{id}` | Cancel a job while it is still `queued`. |
@@ -587,12 +593,57 @@ Response (`202 Accepted`):
   "bytes_total": 123,
   "bytes_written": null,
   "error": null,
-  "blocked_reason": "printer_offline"
+  "blocked_reason": "printer_offline",
+  "kind": "print",
+  "item_count": 1
 }
 ```
 
 Poll `GET /api/v1/jobs/{id}` for progress. Rendered ZPL and request data are
 not returned by the API and are dropped from memory when a job finishes.
+
+### Batch printing and cutting
+
+For a printer with `[printers.cutter] enabled = true`, submit an ordered list
+of single-label items to print them as one uncut strip and cut once after the
+last label:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/print-batches \
+  -H "Authorization: Bearer $ZPLLY_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{
+        "printer": "shipping",
+        "reference": "batch-1234",
+        "items": [
+          {"template": "asset", "data": {"asset_id": "123"}},
+          {"template": "asset", "data": {"asset_id": "456"}}
+        ]
+      }'
+```
+
+The response is `202 Accepted` with the usual job fields plus
+`"kind": "batch"`, `"template": "__batch__"`, and `"item_count"`. Poll the job
+like any other; a batch occupies one queue slot and no other job can interleave
+between its labels and cut. Limits: 1–100 items per batch, `max_zpl_bytes`
+applies to each item and to the combined batch stream, and each item must
+render exactly one `^XA ... ^XZ` label.
+
+How the cut is produced:
+
+- On cutter-enabled printers the server manages print-mode and cutter commands.
+  Templates (regular or batch) must not contain `^MM`, `^XB`, `^PQ`, `^CN`, or
+  `~JK`; submission is rejected with `invalid_cutter_template` otherwise.
+- Regular jobs on such a printer explicitly select Tear-off (`^MMT,N`) inside
+  their own label, so they are not cut after a batch.
+- A batch's first label selects Cutter mode (`^MMC,N`), every label except the
+  last carries `^XB` to suppress cutting/backfeed, and the last label triggers
+  the single cut. No standalone mode/restore format is sent, so no empty label
+  is fed.
+
+Requires a printer with a cutter option and compatible firmware. The batch
+write is one job: a zero-byte failure is retried, while a partial write becomes
+`unknown` and is never retried or auto-cut again.
 
 ### Job states
 
@@ -618,9 +669,9 @@ dropped.
 - `401`: `unauthorized` (missing or invalid API key)
 - `403`: `insufficient_scope`
 - `404`: `printer_not_found`, `template_not_found`, `job_not_found`
-- `409`: `job_not_cancellable`, `media_profile_missing`
+- `409`: `job_not_cancellable`, `media_profile_missing`, `cutter_not_enabled`
 - `413`: `request_too_large` (HTTP body limit), `rendered_zpl_too_large`
-- `422`: `validation_error`, `missing_value`, `invalid_value`
+- `422`: `validation_error`, `missing_value`, `invalid_value`, `invalid_cutter_template`
 - `429`: `queue_full`
 - `502`: `printer_command_failed`
 - `503`: `printer_unavailable`

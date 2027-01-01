@@ -17,7 +17,7 @@ from zplly.auth import (
     hash_api_key,
     write_key_records,
 )
-from zplly.config import AuthConfig
+from zplly.config import AuthConfig, CutterConfig
 from zplly.errors import AuthConfigError
 from zplly.manager import PrintManager
 
@@ -61,11 +61,13 @@ class ApiAuthTests(unittest.TestCase):
         token: str | None = None,
         api_keys: ApiKeyStore | None = None,
         media: bool = True,
+        cutter: bool = False,
         headers: dict[str, str] | None = None,
     ) -> TestClient:
         printer = make_printer(
             "shipping",
             media=make_media() if media else None,
+            cutter=CutterConfig(enabled=cutter) if cutter else None,
         )
         manager = PrintManager(
             make_config(printer),
@@ -99,6 +101,14 @@ class ApiAuthTests(unittest.TestCase):
                     "printer": "shipping",
                     "template": "shipping",
                     "data": {"name": "Ada"},
+                },
+            ),
+            (
+                "POST",
+                "/api/v1/print-batches",
+                {
+                    "printer": "shipping",
+                    "items": [{"template": "shipping", "data": {"name": "Ada"}}],
                 },
             ),
             ("POST", "/api/v1/printers/shipping/calibrate", None),
@@ -170,6 +180,21 @@ class ApiAuthTests(unittest.TestCase):
         cancelled = client.delete(f"/api/v1/jobs/{job_id}")
         self.assertEqual(cancelled.status_code, 200)
         self.assertEqual(cancelled.json()["status"], "cancelled")
+
+    def test_print_scope_can_submit_cutter_batches(self) -> None:
+        client = self.make_client(token=PRINT_TOKEN, cutter=True)
+        response = client.post(
+            "/api/v1/print-batches",
+            json={
+                "printer": "shipping",
+                "items": [{"template": "shipping", "data": {"name": "Ada"}}],
+            },
+        )
+        self.assertEqual(response.status_code, 202)
+        body: object = response.json()
+        assert isinstance(body, dict)
+        self.assertEqual(body.get("kind"), "batch")
+        self.assertEqual(body.get("item_count"), 1)
 
     def test_read_scope(self) -> None:
         client = self.make_client(token=READ_TOKEN)

@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
-from zplly.jobs import BlockedReason, JobStatus
+from zplly.jobs import BlockedReason, JobKind, JobStatus
 
 type Scalar = str | int | float | bool
 
@@ -41,6 +41,8 @@ class JobInfo:
     bytes_written: int | None
     error: ErrorInfo | None
     blocked_reason: BlockedReason | None
+    kind: JobKind
+    item_count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,6 +197,20 @@ def _parse_job(raw: object) -> JobInfo:
         except ValueError as exc:
             raise ServerResponseError("zplly server returned an invalid job response") from exc
 
+    kind = JobKind.PRINT
+    raw_kind = obj.get("kind")
+    if raw_kind is not None:
+        if not isinstance(raw_kind, str):
+            raise ServerResponseError("zplly server returned an invalid job response")
+        try:
+            kind = JobKind(raw_kind)
+        except ValueError as exc:
+            raise ServerResponseError("zplly server returned an invalid job response") from exc
+
+    item_count = _optional_int(obj, "item_count", "job") if "item_count" in obj else 1
+    if item_count is None or item_count < 1:
+        raise ServerResponseError("zplly server returned an invalid job response")
+
     return JobInfo(
         id=_require_str(obj, "id", "job"),
         status=status,
@@ -208,6 +224,8 @@ def _parse_job(raw: object) -> JobInfo:
         bytes_written=_optional_int(obj, "bytes_written", "job"),
         error=_optional_error(obj.get("error")),
         blocked_reason=blocked_reason,
+        kind=kind,
+        item_count=item_count,
     )
 
 

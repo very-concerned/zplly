@@ -11,6 +11,7 @@ from typing import Literal
 
 from zplly._toml import (
     TomlValueError,
+    expect_bool,
     expect_id,
     expect_int,
     expect_nonempty_str,
@@ -50,8 +51,10 @@ _PRINTER_KEYS = frozenset(
         "poll_interval_seconds",
         "write_timeout_seconds",
         "media",
+        "cutter",
     }
 )
+_CUTTER_KEYS = frozenset({"enabled"})
 _MEDIA_KEYS = frozenset(
     {
         "tracking",
@@ -115,6 +118,13 @@ class MediaConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class CutterConfig:
+    """Cutter capability for a configured printer."""
+
+    enabled: bool
+
+
+@dataclass(frozen=True, slots=True)
 class PrinterConfig:
     id: str
     name: str
@@ -126,6 +136,11 @@ class PrinterConfig:
     poll_interval_seconds: float
     write_timeout_seconds: float
     media: MediaConfig | None = None
+    cutter: CutterConfig | None = None
+
+    @property
+    def cutter_enabled(self) -> bool:
+        return self.cutter is not None and self.cutter.enabled
 
 
 @dataclass(frozen=True, slots=True)
@@ -324,6 +339,7 @@ def _parse_printers(root: dict[str, object]) -> tuple[PrinterConfig, ...]:
             table.get("write_timeout_seconds", 30.0), f"{path}.write_timeout_seconds"
         )
         media = _parse_media(table, path) if "media" in table else None
+        cutter = _parse_cutter(table, path) if "cutter" in table else None
 
         printers.append(
             PrinterConfig(
@@ -337,10 +353,19 @@ def _parse_printers(root: dict[str, object]) -> tuple[PrinterConfig, ...]:
                 poll_interval_seconds=poll_interval_seconds,
                 write_timeout_seconds=write_timeout_seconds,
                 media=media,
+                cutter=cutter,
             )
         )
 
     return tuple(printers)
+
+
+def _parse_cutter(printer_table: dict[str, object], printer_path: str) -> CutterConfig:
+    path = f"{printer_path}.cutter"
+    table = expect_table(printer_table["cutter"], path)
+    reject_unknown_keys(table, _CUTTER_KEYS, path)
+    enabled = expect_bool(require_key(table, "enabled", path), f"{path}.enabled")
+    return CutterConfig(enabled=enabled)
 
 
 def _parse_media(printer_table: dict[str, object], printer_path: str) -> MediaConfig:

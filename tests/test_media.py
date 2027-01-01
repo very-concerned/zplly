@@ -80,7 +80,7 @@ class MediaTests(unittest.TestCase):
         self.assertNotIn("^LL", text)
         self.assertIn("^LT0\n", text)
         self.assertIn("^LS0\n", text)
-        self.assertIn("^MMT\n", text)
+        self.assertNotIn("^MM", text)
         self.assertIn("^LH0,0\n", text)
         self.assertIn("zplly test print", text)
         self.assertIn("^FH_^FDPrinter: shipping^FS", text)

@@ -10,10 +10,12 @@ from tests.fakes import FakeBackend
 from tests.helpers import make_config, make_media, make_printer, make_template
 from zplly.api.app import create_app
 from zplly.auth import ApiKeyRecord, ApiKeyStore, Scope, hash_api_key
-from zplly.config import Config, QueueConfig
+from zplly.batches import combine_batch_zpl
+from zplly.config import Config, CutterConfig, QueueConfig
 from zplly.manager import PrintManager
 from zplly.media import build_calibration_zpl, build_test_label_zpl
 from zplly.printers.base import PrinterError, SendFailure
+from zplly.rendering import render_zpl
 from zplly.templates import Template
 
 TEST_API_KEY = "zplly_test_admin_key"
@@ -187,6 +189,116 @@ class ApiTests(unittest.TestCase):
         assert isinstance(job_id, str)
         self.wait_for_job(client, job_id)
         self.assertEqual(self.backend.sent[0].data, b"^XA^FH_^FDHello true^FS^XZ")
+
+    def test_batch_print_completes_with_single_cut(self) -> None:
+        printer = make_printer("shipping", cutter=CutterConfig(enabled=True))
+        template = make_template("shipping")
+        client = self.make_client(
+            config=make_config(printer),
+            templates={"shipping": template},
+        )
+
+        printer_body = object_body(client.get("/api/v1/printers/shipping"))
+        self.assertTrue(printer_body["cutter_enabled"])
+
+        response = client.post(
+            "/api/v1/print-batches",
+            json={
+                "printer": "shipping",
+                "items": [
+                    {"template": "shipping", "data": {"name": "Ada"}},
+                    {"template": "shipping", "data": {"name": "Grace"}},
+                ],
+                "reference": "batch-1",
+            },
+        )
+        self.assertEqual(response.status_code, 202)
+        created = object_body(response)
+        self.assertEqual(created["kind"], "batch")
+        self.assertEqual(created["template"], "__batch__")
+        self.assertEqual(created["item_count"], 2)
+        self.assertEqual(created["reference"], "batch-1")
+        job_id = created["id"]
+        assert isinstance(job_id, str)
+
+        completed = self.wait_for_job(client, job_id)
+        self.assertEqual(completed["kind"], "batch")
+        self.assertEqual(completed["item_count"], 2)
+        expected = combine_batch_zpl(
+            [
+                render_zpl(template.compiled, {"name": "Ada"}),
+                render_zpl(template.compiled, {"name": "Grace"}),
+            ]
+        )
+        self.assertEqual(len(self.backend.sent), 1)
+        self.assertEqual(self.backend.sent[0].data, expected)
+        self.assertEqual(expected.count(b"^MMC,N"), 1)
+        self.assertEqual(expected.count(b"^XB"), 1)
+        self.assertNotIn(b"^MMT", expected)
+
+    def test_batch_requires_cutter_enabled(self) -> None:
+        client = self.make_client()
+        response = client.post(
+            "/api/v1/print-batches",
+            json={
+                "printer": "shipping",
+                "items": [{"template": "shipping", "data": {"name": "Ada"}}],
+            },
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(error_code(object_body(response)), "cutter_not_enabled")
+        self.assertEqual(self.backend.sent, [])
+        self.assertEqual(client.get("/api/v1/jobs").json(), [])
+
+    def test_batch_validation_and_template_conflicts(self) -> None:
+        templates = {
+            "shipping": make_template("shipping"),
+            "mode": make_template("mode", zpl="^XA^MMT,N^FDbad^FS^XZ"),
+            "multi": make_template("multi", zpl="^XA^FDone^FS^XZ^XA^FDtwo^FS^XZ"),
+        }
+        client = self.make_client(
+            config=make_config(make_printer("shipping", cutter=CutterConfig(enabled=True))),
+            templates=templates,
+        )
+
+        conflicting = client.post(
+            "/api/v1/print-batches",
+            json={
+                "printer": "shipping",
+                "items": [{"template": "mode", "data": {}}],
+            },
+        )
+        self.assertEqual(conflicting.status_code, 422)
+        self.assertEqual(error_code(object_body(conflicting)), "invalid_cutter_template")
+
+        multi = client.post(
+            "/api/v1/print-batches",
+            json={
+                "printer": "shipping",
+                "items": [{"template": "multi", "data": {}}],
+            },
+        )
+        self.assertEqual(multi.status_code, 422)
+        self.assertEqual(error_code(object_body(multi)), "invalid_cutter_template")
+
+        missing_template = client.post(
+            "/api/v1/print-batches",
+            json={
+                "printer": "shipping",
+                "items": [{"template": "missing", "data": {}}],
+            },
+        )
+        self.assertEqual(missing_template.status_code, 404)
+        self.assertEqual(error_code(object_body(missing_template)), "template_not_found")
+
+        empty = client.post(
+            "/api/v1/print-batches",
+            json={"printer": "shipping", "items": []},
+        )
+        self.assertEqual(empty.status_code, 422)
+        self.assertEqual(error_code(object_body(empty)), "validation_error")
+        self.assertEqual(client.get("/api/v1/jobs").json(), [])
+        self.assertEqual(self.backend.sent, [])
 
     def test_offline_printer_holds_job_then_completes(self) -> None:
         self.backend.set_offline("shipping")

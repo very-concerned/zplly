@@ -5,8 +5,11 @@ import unittest
 
 from tests.fakes import FakeBackend
 from tests.helpers import make_config, make_media, make_printer, make_template, wait_for_job
-from zplly.config import MediaConfig, QueueConfig
+from zplly.batches import combine_batch_zpl
+from zplly.config import CutterConfig, MediaConfig, QueueConfig
 from zplly.errors import (
+    CutterNotEnabledError,
+    CutterTemplateError,
     InvalidFieldValueError,
     JobNotCancellableError,
     JobNotFoundError,
@@ -19,10 +22,16 @@ from zplly.errors import (
     RenderedTooLargeError,
     TemplateNotFoundError,
 )
-from zplly.jobs import BlockedReason, JobStatus
-from zplly.manager import TEST_PRINT_TEMPLATE_ID, PrintManager
+from zplly.jobs import BlockedReason, JobKind, JobStatus
+from zplly.manager import (
+    BATCH_TEMPLATE_ID,
+    TEST_PRINT_TEMPLATE_ID,
+    BatchItem,
+    PrintManager,
+)
 from zplly.media import build_calibration_zpl, build_test_label_zpl
 from zplly.printers.base import PrinterError, PrinterStatus, SendFailure
+from zplly.rendering import render_zpl
 
 
 class PrintManagerTests(unittest.IsolatedAsyncioTestCase):
@@ -38,11 +47,15 @@ class PrintManagerTests(unittest.IsolatedAsyncioTestCase):
         *printers: str,
         queue: QueueConfig | None = None,
         media: MediaConfig | None = None,
+        cutter: CutterConfig | None = None,
     ) -> PrintManager:
         printer_ids = printers or ("shipping",)
         self.manager = PrintManager(
             make_config(
-                *(make_printer(printer_id, media=media) for printer_id in printer_ids),
+                *(
+                    make_printer(printer_id, media=media, cutter=cutter)
+                    for printer_id in printer_ids
+                ),
                 queue=queue,
             ),
             {"shipping": make_template("shipping")},
@@ -507,6 +520,183 @@ class PrintManagerTests(unittest.IsolatedAsyncioTestCase):
         await manager.start()
         with self.assertRaises(RenderedTooLargeError):
             manager.submit_test_print("shipping")
+        self.assertEqual(manager.list_jobs(), [])
+
+    async def test_regular_print_on_cutter_printer_selects_tear_off(self) -> None:
+        self.backend.set_online("shipping")
+        manager = self.build_manager(cutter=CutterConfig(enabled=True))
+        await manager.start()
+
+        submitted = manager.submit(
+            printer_id="shipping", template_id="shipping", data={"name": "Ada"}
+        )
+        self.assertIs(submitted.kind, JobKind.PRINT)
+        self.assertEqual(submitted.item_count, 1)
+        completed = await wait_for_job(manager, submitted.id, {JobStatus.COMPLETED})
+        self.assertIs(completed.kind, JobKind.PRINT)
+        self.assertEqual(len(self.backend.sent), 1)
+        self.assertEqual(
+            self.backend.sent[0].data,
+            b"^XA\n^MMT,N^FH_^FDHello Ada^FS^XZ",
+        )
+
+    async def test_test_print_on_cutter_printer_selects_tear_off(self) -> None:
+        self.backend.set_online("shipping")
+        manager = self.build_manager(
+            media=make_media(),
+            cutter=CutterConfig(enabled=True),
+        )
+        await manager.start()
+
+        submitted = manager.submit_test_print("shipping")
+        await wait_for_job(manager, submitted.id, {JobStatus.COMPLETED})
+        sent = self.backend.sent[0].data
+        self.assertEqual(sent.count(b"^MMT,N"), 1)
+        self.assertNotIn(b"^MMC", sent)
+        self.assertNotIn(b"^XB", sent)
+
+    async def test_cutter_printer_rejects_managed_template_commands(self) -> None:
+        self.backend.set_online("shipping")
+        self.manager = PrintManager(
+            make_config(make_printer("shipping", cutter=CutterConfig(enabled=True))),
+            {"shipping": make_template("shipping", zpl="^XA^MMT,N^FDHello ${name}^FS^XZ")},
+            {"usb": self.backend},
+        )
+        await self.manager.start()
+
+        with self.assertRaises(CutterTemplateError) as caught:
+            self.manager.submit(printer_id="shipping", template_id="shipping", data={"name": "Ada"})
+        self.assertIn("managed by the server", str(caught.exception))
+        self.assertEqual(self.manager.list_jobs(), [])
+        self.assertEqual(self.backend.sent, [])
+
+    async def test_submit_batch_sends_single_cut_after_batch(self) -> None:
+        self.backend.set_online("shipping")
+        manager = self.build_manager(cutter=CutterConfig(enabled=True))
+        await manager.start()
+        template = make_template("shipping")
+
+        submitted = manager.submit_batch(
+            printer_id="shipping",
+            items=[
+                BatchItem("shipping", {"name": "Ada"}),
+                BatchItem("shipping", {"name": "Grace"}),
+            ],
+            reference="batch-1",
+        )
+        self.assertIs(submitted.kind, JobKind.BATCH)
+        self.assertEqual(submitted.item_count, 2)
+        self.assertEqual(submitted.template_id, BATCH_TEMPLATE_ID)
+        self.assertEqual(submitted.reference, "batch-1")
+
+        completed = await wait_for_job(manager, submitted.id, {JobStatus.COMPLETED})
+        self.assertIs(completed.kind, JobKind.BATCH)
+        expected = combine_batch_zpl(
+            [
+                render_zpl(template.compiled, {"name": "Ada"}),
+                render_zpl(template.compiled, {"name": "Grace"}),
+            ]
+        )
+        self.assertEqual(self.backend.sent[0].data, expected)
+        self.assertEqual(expected.count(b"^MMC,N"), 1)
+        self.assertEqual(expected.count(b"^XB"), 1)
+        self.assertNotIn(b"^MMT", expected)
+
+    async def test_submit_batch_requires_cutter_and_known_printer(self) -> None:
+        self.backend.set_online("shipping")
+        manager = self.build_manager()
+        await manager.start()
+
+        with self.assertRaises(CutterNotEnabledError) as caught:
+            manager.submit_batch(
+                printer_id="shipping",
+                items=[BatchItem("shipping", {"name": "Ada"})],
+            )
+        self.assertIn("cutter", str(caught.exception))
+        with self.assertRaises(PrinterNotFoundError):
+            manager.submit_batch(
+                printer_id="missing",
+                items=[BatchItem("shipping", {"name": "Ada"})],
+            )
+        self.assertEqual(manager.list_jobs(), [])
+
+    async def test_submit_batch_rejects_bad_templates_and_data(self) -> None:
+        self.backend.set_online("shipping")
+        self.manager = PrintManager(
+            make_config(make_printer("shipping", cutter=CutterConfig(enabled=True))),
+            {
+                "shipping": make_template("shipping"),
+                "mode": make_template("mode", zpl="^XA^MMT,N^FDbad^FS^XZ"),
+                "multi": make_template("multi", zpl="^XA^FDone^FS^XZ^XA^FDtwo^FS^XZ"),
+            },
+            {"usb": self.backend},
+        )
+        await self.manager.start()
+
+        with self.assertRaises(TemplateNotFoundError):
+            self.manager.submit_batch(
+                printer_id="shipping",
+                items=[BatchItem("missing", {"name": "Ada"})],
+            )
+        with self.assertRaises(CutterTemplateError):
+            self.manager.submit_batch(
+                printer_id="shipping",
+                items=[BatchItem("mode", {})],
+            )
+        with self.assertRaises(CutterTemplateError):
+            self.manager.submit_batch(
+                printer_id="shipping",
+                items=[BatchItem("multi", {})],
+            )
+        with self.assertRaises(MissingFieldValueError):
+            self.manager.submit_batch(
+                printer_id="shipping",
+                items=[BatchItem("shipping", {})],
+            )
+        self.assertEqual(self.manager.list_jobs(), [])
+        self.assertEqual(self.backend.sent, [])
+
+    async def test_offline_batch_holds_and_counts_as_one_pending_job(self) -> None:
+        self.backend.set_offline("shipping")
+        manager = self.build_manager(
+            cutter=CutterConfig(enabled=True),
+            queue=QueueConfig(max_pending_per_printer=1),
+        )
+        await manager.start()
+
+        batch = manager.submit_batch(
+            printer_id="shipping",
+            items=[
+                BatchItem("shipping", {"name": "Ada"}),
+                BatchItem("shipping", {"name": "Grace"}),
+            ],
+        )
+        self.assertIs(batch.blocked_reason, BlockedReason.PRINTER_OFFLINE)
+        printer = manager.get_printer("shipping")
+        assert printer is not None
+        self.assertEqual(printer.pending_jobs, 1)
+        with self.assertRaises(QueueFullError):
+            manager.submit_batch(
+                printer_id="shipping",
+                items=[BatchItem("shipping", {"name": "Ada"})],
+            )
+
+        self.backend.set_online("shipping")
+        await wait_for_job(manager, batch.id, {JobStatus.COMPLETED})
+        self.assertEqual(len(self.backend.sent), 1)
+
+    async def test_submit_batch_size_limit(self) -> None:
+        self.backend.set_offline("shipping")
+        manager = self.build_manager(
+            cutter=CutterConfig(enabled=True),
+            queue=QueueConfig(max_zpl_bytes=10),
+        )
+        await manager.start()
+        with self.assertRaises(RenderedTooLargeError):
+            manager.submit_batch(
+                printer_id="shipping",
+                items=[BatchItem("shipping", {"name": "Ada"})],
+            )
         self.assertEqual(manager.list_jobs(), [])
 
     async def test_missing_backend_is_rejected(self) -> None:

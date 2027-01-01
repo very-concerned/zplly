@@ -34,6 +34,8 @@ def job_payload(*, job_id: str = "job-1", status: str = "completed") -> dict[str
         "bytes_written": 100 if terminal and status == "completed" else None,
         "error": None,
         "blocked_reason": None,
+        "kind": "print",
+        "item_count": 1,
     }
 
 

@@ -8,6 +8,8 @@ from fastapi.responses import JSONResponse
 
 from zplly.errors import (
     AuthenticationError,
+    CutterNotEnabledError,
+    CutterTemplateError,
     InvalidFieldValueError,
     JobNotCancellableError,
     JobNotFoundError,
@@ -66,6 +68,10 @@ def map_domain_error(exc: ZpllyError) -> tuple[int, str, str]:
         return 409, "job_not_cancellable", str(exc)
     if isinstance(exc, MediaProfileMissingError):
         return 409, "media_profile_missing", str(exc)
+    if isinstance(exc, CutterNotEnabledError):
+        return 409, "cutter_not_enabled", str(exc)
+    if isinstance(exc, CutterTemplateError):
+        return 422, "invalid_cutter_template", str(exc)
     if isinstance(exc, PrinterUnavailableError):
         return 503, "printer_unavailable", str(exc)
     if isinstance(exc, PrinterCommandFailedError):

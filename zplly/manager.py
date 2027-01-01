@@ -5,13 +5,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
 
+from zplly.batches import combine_batch_zpl, prepare_standard_zpl
 from zplly.config import Config, MediaConfig, PrinterConfig
 from zplly.errors import (
+    CutterNotEnabledError,
     PrinterCommandFailedError,
     PrinterNotFoundError,
     PrinterUnavailableError,
@@ -24,6 +26,7 @@ from zplly.jobs import (
     Clock,
     Job,
     JobError,
+    JobKind,
     JobStatus,
     JobStore,
     JobView,
@@ -46,6 +49,15 @@ from zplly.templates import Template
 
 logger = logging.getLogger(__name__)
 TEST_PRINT_TEMPLATE_ID = "__test_print__"
+BATCH_TEMPLATE_ID = "__batch__"
+
+
+@dataclass(frozen=True, slots=True)
+class BatchItem:
+    """One rendered template item in a cut-after-batch submission."""
+
+    template_id: str
+    data: Mapping[str, object]
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +72,7 @@ class PrinterView:
     last_seen_at: datetime | None
     error: PrinterError | None
     media: MediaConfig | None
+    cutter_enabled: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -388,16 +401,57 @@ class PrintManager:
         if template is None:
             raise TemplateNotFoundError(template_id)
 
+        max_bytes = self.config.queue.max_zpl_bytes
         zpl = render_zpl(
             template.compiled,
             data,
-            max_bytes=self.config.queue.max_zpl_bytes,
+            max_bytes=max_bytes,
         )
+        if runtime.config.cutter_enabled:
+            zpl = prepare_standard_zpl(zpl)
+            if len(zpl) > max_bytes:
+                raise RenderedTooLargeError(len(zpl), max_bytes)
         return self._enqueue_job(
             printer_id=printer_id,
             template_id=template_id,
             reference=reference,
             zpl=zpl,
+        )
+
+    def submit_batch(
+        self,
+        *,
+        printer_id: str,
+        items: Sequence[BatchItem],
+        reference: str | None = None,
+    ) -> JobView:
+        """Render an ordered batch and enqueue it as one cut-after-batch job."""
+        runtime = self._runtimes.get(printer_id)
+        if runtime is None:
+            raise PrinterNotFoundError(printer_id)
+        if not runtime.config.cutter_enabled:
+            raise CutterNotEnabledError(printer_id)
+        if not items:
+            raise ValueError("batch must contain at least one item")
+
+        max_bytes = self.config.queue.max_zpl_bytes
+        rendered: list[bytes] = []
+        for item in items:
+            template = self.templates.get(item.template_id)
+            if template is None:
+                raise TemplateNotFoundError(item.template_id)
+            rendered.append(render_zpl(template.compiled, item.data, max_bytes=max_bytes))
+
+        zpl = combine_batch_zpl(rendered)
+        if len(zpl) > max_bytes:
+            raise RenderedTooLargeError(len(zpl), max_bytes)
+        return self._enqueue_job(
+            printer_id=printer_id,
+            template_id=BATCH_TEMPLATE_ID,
+            reference=reference,
+            zpl=zpl,
+            kind=JobKind.BATCH,
+            item_count=len(items),
         )
 
     def submit_test_print(self, printer_id: str) -> JobView:
@@ -406,6 +460,8 @@ class PrintManager:
         if runtime is None:
             raise PrinterNotFoundError(printer_id)
         zpl = build_test_label_zpl(runtime.config)
+        if runtime.config.cutter_enabled:
+            zpl = prepare_standard_zpl(zpl)
         max_bytes = self.config.queue.max_zpl_bytes
         if len(zpl) > max_bytes:
             raise RenderedTooLargeError(len(zpl), max_bytes)
@@ -513,6 +569,8 @@ class PrintManager:
         template_id: str,
         reference: str | None,
         zpl: bytes,
+        kind: JobKind = JobKind.PRINT,
+        item_count: int = 1,
     ) -> JobView:
         queue_config = self.config.queue
         if self._store.pending_total >= queue_config.max_pending_total:
@@ -532,6 +590,8 @@ class PrintManager:
             template_id=template_id,
             reference=reference,
             zpl=zpl,
+            kind=kind,
+            item_count=item_count,
         )
         self._workers[printer_id].notify()
         return self._view_job(job)
@@ -556,4 +616,5 @@ class PrintManager:
             last_seen_at=runtime.last_seen_at,
             error=runtime.error,
             media=runtime.config.media,
+            cutter_enabled=runtime.config.cutter_enabled,
         )

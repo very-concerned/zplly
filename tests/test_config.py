@@ -155,6 +155,8 @@ class ConfigTests(unittest.TestCase):
         self.assertIsNone(printer.serial)
         self.assertIsNone(printer.usb_port)
         self.assertIsNone(printer.media)
+        self.assertIsNone(printer.cutter)
+        self.assertFalse(printer.cutter_enabled)
 
     def test_printer_media_profile(self) -> None:
         path = self.write_config(
@@ -261,6 +263,49 @@ class ConfigTests(unittest.TestCase):
         for name, overrides, expected in cases:
             with self.subTest(case=name):
                 content = self.config_with_media(self.media_lines(**overrides))
+                self.assert_config_error(content, expected)
+
+    def test_printer_cutter_config(self) -> None:
+        path = self.write_config(self.minimal_printer() + "\n[printers.cutter]\nenabled = true\n")
+        printer = load_config(path).printers[0]
+        assert printer.cutter is not None
+        self.assertTrue(printer.cutter.enabled)
+        self.assertTrue(printer.cutter_enabled)
+
+        disabled_path = self.write_config(
+            self.minimal_printer() + "\n[printers.cutter]\nenabled = false\n"
+        )
+        disabled = load_config(disabled_path).printers[0]
+        assert disabled.cutter is not None
+        self.assertFalse(disabled.cutter.enabled)
+        self.assertFalse(disabled.cutter_enabled)
+
+    def test_printer_cutter_validation(self) -> None:
+        cases = [
+            (
+                "[printers.cutter]\n",
+                ".cutter.enabled: missing required key",
+            ),
+            (
+                "[printers.cutter]\nenabled = 'yes'\n",
+                ".cutter.enabled: expected a boolean",
+            ),
+            (
+                "[printers.cutter]\nenabled = true\nbogus = 1\n",
+                "unknown key",
+            ),
+            (
+                'cutter = "yes"\n',
+                "printers[0].cutter: expected a table",
+            ),
+        ]
+        for extra, expected in cases:
+            with self.subTest(extra=extra):
+                content = (
+                    self.minimal_printer(extra)
+                    if extra.startswith("cutter")
+                    else self.minimal_printer() + "\n" + extra
+                )
                 self.assert_config_error(content, expected)
 
     def test_printer_media_must_be_a_table(self) -> None:
