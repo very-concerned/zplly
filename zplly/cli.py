@@ -213,6 +213,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="string template value (repeatable; cannot be combined with --data/--data-file)",
     )
     print_parser.add_argument(
+        "--cut",
+        action="store_true",
+        help="cut once after the label (requires cutter-enabled printer and single-label template)",
+    )
+    print_parser.add_argument(
         "--reference",
         default=None,
         help="optional client reference stored with the job",
@@ -645,6 +650,7 @@ def _print_command(args: argparse.Namespace) -> int:
             printer=printer,
             template=args.template,
             data=data,
+            cut=args.cut,
             reference=args.reference,
         )
     except ServerClientError as exc:

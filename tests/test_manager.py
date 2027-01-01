@@ -540,6 +540,60 @@ class PrintManagerTests(unittest.IsolatedAsyncioTestCase):
             b"^XA\n^MMT,N^FH_^FDHello Ada^FS^XZ",
         )
 
+    async def test_single_print_cut_on_cutter_printer(self) -> None:
+        self.backend.set_online("shipping")
+        manager = self.build_manager(cutter=CutterConfig(enabled=True))
+        await manager.start()
+        template = make_template("shipping")
+
+        submitted = manager.submit(
+            printer_id="shipping",
+            template_id="shipping",
+            data={"name": "Ada"},
+            cut=True,
+        )
+        self.assertIs(submitted.kind, JobKind.PRINT)
+        completed = await wait_for_job(manager, submitted.id, {JobStatus.COMPLETED})
+        self.assertIs(completed.kind, JobKind.PRINT)
+        expected = combine_batch_zpl(
+            [render_zpl(template.compiled, {"name": "Ada"})],
+            cut=True,
+        )
+        self.assertEqual(self.backend.sent[0].data, expected)
+        self.assertEqual(expected.count(b"^MMC,N"), 1)
+        self.assertNotIn(b"^XB", expected)
+        self.assertNotIn(b"^MMT", expected)
+
+    async def test_single_print_cut_requires_cutter_and_single_label(self) -> None:
+        self.backend.set_online("shipping")
+        manager = self.build_manager()
+        await manager.start()
+        with self.assertRaises(CutterNotEnabledError):
+            manager.submit(
+                printer_id="shipping",
+                template_id="shipping",
+                data={"name": "Ada"},
+                cut=True,
+            )
+        self.assertEqual(manager.list_jobs(), [])
+        await manager.stop()
+
+        self.manager = PrintManager(
+            make_config(make_printer("shipping", cutter=CutterConfig(enabled=True))),
+            {"shipping": make_template("shipping", zpl="^XA^FDone^FS^XZ^XA^FDtwo^FS^XZ")},
+            {"usb": self.backend},
+        )
+        await self.manager.start()
+        with self.assertRaises(CutterTemplateError):
+            self.manager.submit(
+                printer_id="shipping",
+                template_id="shipping",
+                data={},
+                cut=True,
+            )
+        self.assertEqual(self.manager.list_jobs(), [])
+        self.assertEqual(self.backend.sent, [])
+
     async def test_test_print_on_cutter_printer_selects_tear_off(self) -> None:
         self.backend.set_online("shipping")
         manager = self.build_manager(

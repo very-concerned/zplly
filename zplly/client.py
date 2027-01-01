@@ -107,6 +107,7 @@ class ServerClient:
         printer: str,
         template: str,
         data: Mapping[str, Scalar],
+        cut: bool = False,
         reference: str | None = None,
     ) -> JobInfo:
         payload: dict[str, object] = {
@@ -114,6 +115,8 @@ class ServerClient:
             "template": template,
             "data": dict(data),
         }
+        if cut:
+            payload["cut"] = True
         if reference is not None:
             payload["reference"] = reference
         raw = self._request_json("POST", "/api/v1/print", json_body=payload)

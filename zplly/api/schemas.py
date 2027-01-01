@@ -35,6 +35,7 @@ class PrintRequest(BaseModel):
     printer: str = Field(min_length=1, max_length=64)
     template: str = Field(min_length=1, max_length=64)
     data: dict[str, str | int | float | bool] = Field(default_factory=dict)
+    cut: bool = False
     reference: str | None = Field(default=None, min_length=1, max_length=256)
 
 

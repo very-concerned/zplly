@@ -138,6 +138,29 @@ class ServerClientTests(unittest.TestCase):
             [{"printer": "shipping", "template": "shipping", "data": {}}],
         )
 
+    def test_submit_print_cut_flag_is_optional(self) -> None:
+        server = self.make_server(
+            {("POST", "/api/v1/print"): [(202, job_payload(status="queued"))]}
+        )
+        client = ServerClient(server.base_url, timeout=2.0)
+        client.submit_print(
+            printer="shipping",
+            template="shipping",
+            data={},
+            cut=True,
+        )
+        self.assertEqual(
+            server.bodies,
+            [
+                {
+                    "printer": "shipping",
+                    "template": "shipping",
+                    "data": {},
+                    "cut": True,
+                }
+            ],
+        )
+
     def test_invalid_job_response(self) -> None:
         server = self.make_server(
             {("POST", "/api/v1/print"): [(202, {"id": "job-1", "status": "bogus"})]}

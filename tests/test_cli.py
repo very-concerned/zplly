@@ -843,6 +843,33 @@ class CliTests(unittest.TestCase):
                 self.assertIn(expected, stderr)
         self.assertEqual(server.requests, [])
 
+    def test_print_cut_flag_is_sent(self) -> None:
+        server = StubHttpServer({("POST", "/api/v1/print"): [(202, job_payload(status="queued"))]})
+        self.addCleanup(server.close)
+        config = self.write_client_config(server=server.base_url)
+        code, stdout, stderr = self.run_cli(
+            "print",
+            "--client-config",
+            str(config),
+            "--template",
+            "shipping",
+            "--cut",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertIn("accepted", stdout)
+        self.assertEqual(
+            server.bodies,
+            [
+                {
+                    "printer": "shipping",
+                    "template": "shipping",
+                    "data": {},
+                    "cut": True,
+                }
+            ],
+        )
+
     def test_print_short_data_items(self) -> None:
         server = StubHttpServer({("POST", "/api/v1/print"): [(202, job_payload(status="queued"))]})
         self.addCleanup(server.close)

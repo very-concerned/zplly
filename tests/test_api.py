@@ -190,6 +190,71 @@ class ApiTests(unittest.TestCase):
         self.wait_for_job(client, job_id)
         self.assertEqual(self.backend.sent[0].data, b"^XA^FH_^FDHello true^FS^XZ")
 
+    def test_single_print_with_cut_flag(self) -> None:
+        template = make_template("shipping")
+        client = self.make_client(
+            config=make_config(make_printer("shipping", cutter=CutterConfig(enabled=True))),
+            templates={"shipping": template},
+        )
+        response = client.post(
+            "/api/v1/print",
+            json={
+                "printer": "shipping",
+                "template": "shipping",
+                "data": {"name": "Ada"},
+                "cut": True,
+            },
+        )
+        self.assertEqual(response.status_code, 202)
+        created = object_body(response)
+        self.assertEqual(created["kind"], "print")
+        job_id = created["id"]
+        assert isinstance(job_id, str)
+        self.wait_for_job(client, job_id)
+        expected = combine_batch_zpl(
+            [render_zpl(template.compiled, {"name": "Ada"})],
+            cut=True,
+        )
+        self.assertEqual(self.backend.sent[0].data, expected)
+        self.assertEqual(expected.count(b"^MMC,N"), 1)
+        self.assertNotIn(b"^XB", expected)
+        self.assertNotIn(b"^MMT", expected)
+
+    def test_single_print_cut_requires_cutter_enabled(self) -> None:
+        client = self.make_client()
+        response = client.post(
+            "/api/v1/print",
+            json={
+                "printer": "shipping",
+                "template": "shipping",
+                "data": {"name": "Ada"},
+                "cut": True,
+            },
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(error_code(object_body(response)), "cutter_not_enabled")
+        self.assertEqual(self.backend.sent, [])
+        self.assertEqual(client.get("/api/v1/jobs").json(), [])
+
+    def test_single_print_defaults_to_no_cut(self) -> None:
+        client = self.make_client()
+        response = client.post(
+            "/api/v1/print",
+            json={
+                "printer": "shipping",
+                "template": "shipping",
+                "data": {"name": "Ada"},
+            },
+        )
+        self.assertEqual(response.status_code, 202)
+        job_id = object_body(response)["id"]
+        assert isinstance(job_id, str)
+        self.wait_for_job(client, job_id)
+        self.assertEqual(
+            self.backend.sent[0].data,
+            b"^XA^FH_^FDHello Ada^FS^XZ",
+        )
+
     def test_batch_print_completes_with_single_cut(self) -> None:
         printer = make_printer("shipping", cutter=CutterConfig(enabled=True))
         template = make_template("shipping")

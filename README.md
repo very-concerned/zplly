@@ -12,7 +12,8 @@ prints the result on a locally attached Zebra-compatible USB label printer.
   continuous tracking, fine alignment offsets) with calibration and built-in
   test-print commands.
 - Batch printing: print ordered labels as one non-interleaved job, with an
-  opt-in single cut after the final label on cutter-enabled printers.
+  opt-in single cut after the final label; single-label print jobs can also
+  opt in to a cut on cutter-enabled printers.
 - In-memory FIFO queue per printer; jobs wait while the printer is off or
   unplugged and resume when it comes back.
 - REST API, interactive Swagger docs, and `zplly doctor` diagnostics.
@@ -296,6 +297,8 @@ Flags:
   `123`, preserving leading zeros); JSON preserves strings, integers, finite
   numbers, and booleans. Do not mix the three sources. With no data source,
   `{}` is sent.
+- `--cut` cuts once after the label; requires a cutter-enabled printer and a
+  single-label template. Without it the default is no cut.
 - `--reference TEXT` sets the optional client reference.
 - `--wait` polls until the job finishes and exits non-zero unless it reaches
   `completed`; `--timeout SECONDS` controls the wait (default 30). Without
@@ -520,7 +523,7 @@ public. Errors use `{"error": {"code": "...", "message": "..."}}`.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/healthz` | Liveness (printer offline does not make the server unhealthy). |
-| `POST` | `/api/v1/print` | Render a template and enqueue a print job (`202`). |
+| `POST` | `/api/v1/print` | Render a template and enqueue a print job; optional `cut` after the label (`202`). |
 | `POST` | `/api/v1/print/batch` | Render ordered labels as one batch job; optionally cut after the last label (`202`). |
 | `GET` | `/api/v1/jobs` | Recent jobs; filters `printer`, `status`; `limit` 1–500 (default 100). |
 | `GET` | `/api/v1/jobs/{id}` | Job status and error details. |
@@ -602,6 +605,12 @@ Response (`202 Accepted`):
 Poll `GET /api/v1/jobs/{id}` for progress. Rendered ZPL and request data are
 not returned by the API and are dropped from memory when a job finishes.
 
+Set `"cut": true` on the print request to cut once after the label. It requires
+the printer to have `[printers.cutter] enabled = true`, a single-label template
+(no managed `^MM`/`^XB`/`^PQ`/`^CN`/`~JK` commands), and otherwise returns
+`409 cutter_not_enabled` or `422 invalid_cutter_template`. The default
+`"cut": false` on cutter-enabled printers selects tear-off mode.
+
 ### Batch printing and cutting
 
 A batch prints an ordered list of single-label items as one non-interleaved
@@ -643,9 +652,10 @@ How print mode and cutting are produced:
   never triggers a cut.
 - A batch with `"cut": true` selects Cutter mode (`^MMC,N`) on its first label,
   carries `^XB` on every label except the last to suppress cutting/backfeed,
-  and lets the last label trigger the single cut. Print mode is carried by the
-  rendered labels themselves rather than a trailing restore format, so a
-  partial or failed batch cannot leave a cutter mode affecting the next
+  and lets the last label trigger the single cut. A single print with
+  `"cut": true` uses the same wrapper for its one label. Print mode is carried
+  by the rendered labels themselves rather than a trailing restore format, so
+  a partial or failed write cannot leave a cutter mode affecting the next
   regular job.
 
 Cutting requires a printer with a cutter option and compatible firmware. The

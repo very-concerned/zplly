@@ -59,6 +59,7 @@ async def submit_print(
         printer_id=payload.printer,
         template_id=payload.template,
         data=payload.data,
+        cut=payload.cut,
         reference=payload.reference,
     )
     return JobResponse.from_view(view)

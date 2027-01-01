@@ -390,12 +390,20 @@ class PrintManager:
         printer_id: str,
         template_id: str,
         data: Mapping[str, object],
+        cut: bool = False,
         reference: str | None = None,
     ) -> JobView:
-        """Render a template and enqueue a print job."""
+        """Render a template and enqueue a print job.
+
+        On cutter-enabled printers, ``cut=False`` selects tear-off mode and
+        ``cut=True`` cuts once after the single label. Cutting requires a
+        cutter-enabled printer and a single-label template.
+        """
         runtime = self._runtimes.get(printer_id)
         if runtime is None:
             raise PrinterNotFoundError(printer_id)
+        if cut and not runtime.config.cutter_enabled:
+            raise CutterNotEnabledError(printer_id)
 
         template = self.templates.get(template_id)
         if template is None:
@@ -407,7 +415,11 @@ class PrintManager:
             data,
             max_bytes=max_bytes,
         )
-        if runtime.config.cutter_enabled:
+        if cut:
+            zpl = combine_batch_zpl([zpl], cut=True)
+            if len(zpl) > max_bytes:
+                raise RenderedTooLargeError(len(zpl), max_bytes)
+        elif runtime.config.cutter_enabled:
             zpl = prepare_standard_zpl(zpl)
             if len(zpl) > max_bytes:
                 raise RenderedTooLargeError(len(zpl), max_bytes)

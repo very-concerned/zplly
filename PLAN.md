@@ -35,9 +35,11 @@ queue instead of network printers and on-disk job history.
   interleaving. Cutting is opt-in via `cut = true` (requires a cutter-enabled
   printer): first label selects `^MMC,N`, non-final labels carry `^XB`, and the
   final label cuts once. Without `cut`, every label selects tear-off and no cut
-  runs. Regular jobs on cutter printers select tear-off inside their own label,
-  so print mode is deterministic per job. The CLI exposes this as
-  `zplly print-batch --file ... [--cut]`.
+  runs. Single-label print jobs also accept opt-in `cut = true` (same cutter
+  wrapper; requires cutter-enabled printer and one label). Regular jobs without
+  cut on cutter printers select tear-off inside their own label, so print mode
+  is deterministic per job. The CLI exposes this as
+  `zplly print --cut` and `zplly print-batch --file ... [--cut]`.
 - CLI client (`zplly print`) for submitting jobs to a remote server, with
   optional XDG client defaults for the server URL, printer, and API key.
 - Scoped bearer API keys stored only as hashes, with `zplly apikey`
