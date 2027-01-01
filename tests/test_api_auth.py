@@ -105,7 +105,7 @@ class ApiAuthTests(unittest.TestCase):
             ),
             (
                 "POST",
-                "/api/v1/print-batches",
+                "/api/v1/print/batch",
                 {
                     "printer": "shipping",
                     "items": [{"template": "shipping", "data": {"name": "Ada"}}],
@@ -184,7 +184,7 @@ class ApiAuthTests(unittest.TestCase):
     def test_print_scope_can_submit_cutter_batches(self) -> None:
         client = self.make_client(token=PRINT_TOKEN, cutter=True)
         response = client.post(
-            "/api/v1/print-batches",
+            "/api/v1/print/batch",
             json={
                 "printer": "shipping",
                 "items": [{"template": "shipping", "data": {"name": "Ada"}}],

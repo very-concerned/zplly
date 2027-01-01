@@ -582,6 +582,7 @@ class PrintManagerTests(unittest.IsolatedAsyncioTestCase):
                 BatchItem("shipping", {"name": "Ada"}),
                 BatchItem("shipping", {"name": "Grace"}),
             ],
+            cut=True,
             reference="batch-1",
         )
         self.assertIs(submitted.kind, JobKind.BATCH)
@@ -595,14 +596,42 @@ class PrintManagerTests(unittest.IsolatedAsyncioTestCase):
             [
                 render_zpl(template.compiled, {"name": "Ada"}),
                 render_zpl(template.compiled, {"name": "Grace"}),
-            ]
+            ],
+            cut=True,
         )
         self.assertEqual(self.backend.sent[0].data, expected)
         self.assertEqual(expected.count(b"^MMC,N"), 1)
         self.assertEqual(expected.count(b"^XB"), 1)
         self.assertNotIn(b"^MMT", expected)
 
-    async def test_submit_batch_requires_cutter_and_known_printer(self) -> None:
+    async def test_submit_batch_without_cut_works_without_cutter(self) -> None:
+        self.backend.set_online("shipping")
+        manager = self.build_manager()
+        await manager.start()
+        template = make_template("shipping")
+
+        submitted = manager.submit_batch(
+            printer_id="shipping",
+            items=[
+                BatchItem("shipping", {"name": "Ada"}),
+                BatchItem("shipping", {"name": "Grace"}),
+            ],
+        )
+        completed = await wait_for_job(manager, submitted.id, {JobStatus.COMPLETED})
+        self.assertIs(completed.kind, JobKind.BATCH)
+        expected = combine_batch_zpl(
+            [
+                render_zpl(template.compiled, {"name": "Ada"}),
+                render_zpl(template.compiled, {"name": "Grace"}),
+            ],
+            cut=False,
+        )
+        self.assertEqual(self.backend.sent[0].data, expected)
+        self.assertEqual(expected.count(b"^MMT,N"), 2)
+        self.assertNotIn(b"^MMC", expected)
+        self.assertNotIn(b"^XB", expected)
+
+    async def test_submit_batch_cut_requires_cutter_and_known_printer(self) -> None:
         self.backend.set_online("shipping")
         manager = self.build_manager()
         await manager.start()
@@ -611,6 +640,7 @@ class PrintManagerTests(unittest.IsolatedAsyncioTestCase):
             manager.submit_batch(
                 printer_id="shipping",
                 items=[BatchItem("shipping", {"name": "Ada"})],
+                cut=True,
             )
         self.assertIn("cutter", str(caught.exception))
         with self.assertRaises(PrinterNotFoundError):

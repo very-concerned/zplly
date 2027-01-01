@@ -65,7 +65,7 @@ async def submit_print(
 
 
 @router.post(
-    "/api/v1/print-batches",
+    "/api/v1/print/batch",
     response_model=JobResponse,
     status_code=http_status.HTTP_202_ACCEPTED,
     tags=["printing"],
@@ -79,6 +79,7 @@ async def submit_batch(
     view = manager.submit_batch(
         printer_id=payload.printer,
         items=items,
+        cut=payload.cut,
         reference=payload.reference,
     )
     return JobResponse.from_view(view)

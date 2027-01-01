@@ -46,12 +46,13 @@ class BatchItemRequest(BaseModel):
 
 
 class BatchPrintRequest(BaseModel):
-    """Request body for submitting an ordered cut-after-batch job."""
+    """Request body for submitting an ordered batch of labels."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
     printer: str = Field(min_length=1, max_length=64)
     items: list[BatchItemRequest] = Field(min_length=1, max_length=100)
+    cut: bool = False
     reference: str | None = Field(default=None, min_length=1, max_length=256)
 
 

@@ -728,6 +728,121 @@ class CliTests(unittest.TestCase):
         self.assertEqual(stdout, "")
         self.assertIn("key name must be", stderr)
 
+    def test_print_batch_sends_file_items_and_cut_flag(self) -> None:
+        server = StubHttpServer(
+            {
+                ("POST", "/api/v1/print/batch"): [(202, job_payload(status="queued"))],
+                ("GET", "/api/v1/jobs/job-1"): [(200, job_payload())],
+            }
+        )
+        self.addCleanup(server.close)
+        config = self.write_client_config(server=server.base_url)
+        batch_file = self.directory / "batch.json"
+        batch_file.write_text(
+            json.dumps(
+                [
+                    {"template": "asset", "data": {"asset_id": "123"}},
+                    {"template": "asset"},
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        code, stdout, stderr = self.run_cli(
+            "print-batch",
+            "--client-config",
+            str(config),
+            "--file",
+            str(batch_file),
+            "--cut",
+            "--reference",
+            "batch-1",
+            "--wait",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertIn("print batch job job-1 accepted", stdout)
+        self.assertIn("print batch job job-1 completed", stdout)
+        self.assertEqual(
+            server.requests,
+            [("POST", "/api/v1/print/batch"), ("GET", "/api/v1/jobs/job-1")],
+        )
+        self.assertEqual(
+            server.bodies[0],
+            {
+                "printer": "shipping",
+                "items": [
+                    {"template": "asset", "data": {"asset_id": "123"}},
+                    {"template": "asset", "data": {}},
+                ],
+                "cut": True,
+                "reference": "batch-1",
+            },
+        )
+
+    def test_print_batch_defaults_to_no_cut(self) -> None:
+        server = StubHttpServer(
+            {("POST", "/api/v1/print/batch"): [(202, job_payload(status="queued"))]}
+        )
+        self.addCleanup(server.close)
+        config = self.write_client_config(server=server.base_url)
+        batch_file = self.directory / "batch.json"
+        batch_file.write_text(
+            json.dumps([{"template": "asset", "data": {"asset_id": "123"}}]),
+            encoding="utf-8",
+        )
+        code, stdout, stderr = self.run_cli(
+            "print-batch",
+            "--client-config",
+            str(config),
+            "--file",
+            str(batch_file),
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertIn("accepted", stdout)
+        self.assertEqual(
+            server.bodies,
+            [
+                {
+                    "printer": "shipping",
+                    "items": [{"template": "asset", "data": {"asset_id": "123"}}],
+                    "cut": False,
+                }
+            ],
+        )
+
+    def test_print_batch_rejects_bad_files_before_http(self) -> None:
+        server = StubHttpServer({})
+        self.addCleanup(server.close)
+        config = self.write_client_config(server=server.base_url)
+
+        cases: list[tuple[str, str]] = [
+            ("{bad", "invalid JSON"),
+            ('{"items": []}', "must contain a JSON array"),
+            ("[]", "between 1 and 100 items"),
+            ('["nope"]', "item 1 must be a JSON object"),
+            ('[{"template": "x", "bogus": 1}]', "unknown key"),
+            ('[{"template": ""}]', "template must be a non-empty string"),
+            ('[{"template": "x", "data": []}]', "must contain a JSON object"),
+            ('[{"template": "x", "data": {"n": null}}]', "must be a string, number, or boolean"),
+        ]
+        for index, (content, expected) in enumerate(cases):
+            with self.subTest(case=expected):
+                batch_file = self.directory / f"bad-{index}.json"
+                batch_file.write_text(content, encoding="utf-8")
+                code, stdout, stderr = self.run_cli(
+                    "print-batch",
+                    "--client-config",
+                    str(config),
+                    "--file",
+                    str(batch_file),
+                )
+                self.assertEqual(code, 1)
+                self.assertEqual(stdout, "")
+                self.assertIn(expected, stderr)
+        self.assertEqual(server.requests, [])
+
     def test_print_short_data_items(self) -> None:
         server = StubHttpServer({("POST", "/api/v1/print"): [(202, job_payload(status="queued"))]})
         self.addCleanup(server.close)

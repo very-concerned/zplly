@@ -46,7 +46,10 @@ class CutterWrapperTests(unittest.TestCase):
             prepare_standard_zpl(b"^FDhello^FS^XZ")
 
     def test_combine_batch_wraps_first_and_non_final_labels(self) -> None:
-        result = combine_batch_zpl([label("one"), label("two"), label("three")])
+        result = combine_batch_zpl(
+            [label("one"), label("two"), label("three")],
+            cut=True,
+        )
         self.assertEqual(result.count(b"^XA"), 3)
         self.assertEqual(result.count(b"^XZ"), 3)
         self.assertEqual(result.count(b"^MMC,N"), 1)
@@ -59,42 +62,50 @@ class CutterWrapperTests(unittest.TestCase):
         self.assertNotIn(b"^XB", last_label)
 
     def test_combine_batch_single_item_cuts_after_it(self) -> None:
-        result = combine_batch_zpl([label("only")])
+        result = combine_batch_zpl([label("only")], cut=True)
         self.assertIn(b"^MMC,N", result)
         self.assertNotIn(b"^XB", result)
         self.assertNotIn(b"^MMT", result)
         self.assertEqual(result.count(b"^XA"), 1)
+
+    def test_combine_batch_without_cut_selects_tear_off(self) -> None:
+        result = combine_batch_zpl([label("one"), label("two")], cut=False)
+        self.assertEqual(result.count(b"^MMT,N"), 2)
+        self.assertNotIn(b"^MMC", result)
+        self.assertNotIn(b"^XB", result)
+        self.assertEqual(result.count(b"^XA"), 2)
 
     def test_combine_batch_adds_newline_between_concatenated_labels(self) -> None:
         result = combine_batch_zpl(
             [
                 label("one", trailing_newline=False),
                 label("two", trailing_newline=False),
-            ]
+            ],
+            cut=True,
         )
         self.assertIn(b"^XZ\n^XA", result)
         self.assertNotIn(b"\n^MMT", result)
 
     def test_combine_batch_rejects_empty(self) -> None:
         with self.assertRaises(CutterTemplateError):
-            combine_batch_zpl([])
+            combine_batch_zpl([], cut=True)
 
     def test_combine_batch_requires_exactly_one_label_per_item(self) -> None:
         multi = b"^XA\n^FDone^FS\n^XZ\n^XA\n^FDtwo^FS\n^XZ\n"
         with self.assertRaises(CutterTemplateError) as caught:
-            combine_batch_zpl([multi])
+            combine_batch_zpl([multi], cut=True)
         self.assertIn("batch item 1", str(caught.exception))
         self.assertIn("exactly one", str(caught.exception))
 
         with self.assertRaises(CutterTemplateError):
-            combine_batch_zpl([b"^FDno markers^FS"])
+            combine_batch_zpl([b"^FDno markers^FS"], cut=False)
         with self.assertRaises(CutterTemplateError):
-            combine_batch_zpl([b"^XZ^XA"])
+            combine_batch_zpl([b"^XZ^XA"], cut=False)
 
     def test_combine_batch_rejects_managed_commands_with_item_context(self) -> None:
         bad = b"^XA\n^FDbad^FS\n^MMT,N\n^XZ\n"
         with self.assertRaises(CutterTemplateError) as caught:
-            combine_batch_zpl([label("ok"), bad])
+            combine_batch_zpl([label("ok"), bad], cut=True)
         self.assertIn("batch item 2", str(caught.exception))
         self.assertIn("^MM", str(caught.exception))
 

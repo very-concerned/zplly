@@ -1,11 +1,12 @@
-"""ZPL wrapping for cutter-enabled printers and cut-after-batch jobs.
+"""ZPL wrapping for cutter-enabled printers and batches.
 
 Cutter-enabled printers are managed entirely through commands inside rendered
 labels, with no standalone setup/restore format. Regular jobs explicitly select
-tear-off mode, while a batch selects cutter mode on its first label, suppresses
-cutting on all but the final label, and lets the final label trigger the single
-cut. This keeps print mode deterministic per job, including after a partial or
-failed batch write.
+tear-off mode. A batch can either select tear-off mode on every label, or (when
+cutting is requested) select cutter mode on its first label, suppress cutting on
+all but the final label, and let the final label trigger the single cut. This
+keeps print mode deterministic per job, including after a partial or failed
+batch write.
 """
 
 from __future__ import annotations
@@ -28,8 +29,12 @@ def prepare_standard_zpl(zpl: bytes) -> bytes:
     return zpl.replace(b"^XA", b"^XA" + _TEAR_OFF)
 
 
-def combine_batch_zpl(items: Sequence[bytes]) -> bytes:
-    """Combine single-label ZPL items into one cut-after-batch stream."""
+def combine_batch_zpl(items: Sequence[bytes], *, cut: bool) -> bytes:
+    """Combine single-label ZPL items into one batch stream.
+
+    With ``cut=True`` the last label triggers a single cutter cycle; with
+    ``cut=False`` every label selects tear-off mode and no cut is triggered.
+    """
     if not items:
         raise CutterTemplateError("batch must contain at least one label")
 
@@ -52,11 +57,14 @@ def combine_batch_zpl(items: Sequence[bytes]) -> bytes:
                 f"{context}: template must render to exactly one ^XA ... ^XZ label"
             )
 
-        if index == 0:
-            item = item[: xa_index + 3] + _CUTTER + item[xa_index + 3 :]
-            xz_index += len(_CUTTER)
-        if index < last_index:
-            item = item[:xz_index] + _SUPPRESS_CUT + item[xz_index:]
+        if cut:
+            if index == 0:
+                item = item[: xa_index + 3] + _CUTTER + item[xa_index + 3 :]
+                xz_index += len(_CUTTER)
+            if index < last_index:
+                item = item[:xz_index] + _SUPPRESS_CUT + item[xz_index:]
+        else:
+            item = item[: xa_index + 3] + _TEAR_OFF + item[xa_index + 3 :]
 
         output += item
         if not item.endswith(b"\n"):

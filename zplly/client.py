@@ -10,13 +10,19 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
 from zplly.jobs import BlockedReason, JobKind, JobStatus
 
 type Scalar = str | int | float | bool
+
+
+@dataclass(frozen=True, slots=True)
+class BatchItemInput:
+    template: str
+    data: Mapping[str, Scalar]
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +117,27 @@ class ServerClient:
         if reference is not None:
             payload["reference"] = reference
         raw = self._request_json("POST", "/api/v1/print", json_body=payload)
+        return _parse_job(raw)
+
+    def submit_batch(
+        self,
+        *,
+        printer: str,
+        items: Sequence[BatchItemInput],
+        cut: bool = False,
+        reference: str | None = None,
+    ) -> JobInfo:
+        payload_items: list[dict[str, object]] = [
+            {"template": item.template, "data": dict(item.data)} for item in items
+        ]
+        payload: dict[str, object] = {
+            "printer": printer,
+            "items": payload_items,
+            "cut": cut,
+        }
+        if reference is not None:
+            payload["reference"] = reference
+        raw = self._request_json("POST", "/api/v1/print/batch", json_body=payload)
         return _parse_job(raw)
 
     def calibrate(self, printer_id: str) -> CalibrationInfo:

@@ -423,13 +423,19 @@ class PrintManager:
         *,
         printer_id: str,
         items: Sequence[BatchItem],
+        cut: bool = False,
         reference: str | None = None,
     ) -> JobView:
-        """Render an ordered batch and enqueue it as one cut-after-batch job."""
+        """Render an ordered batch and enqueue it as one job.
+
+        The batch is printed as one non-interleaved stream. ``cut=True`` adds
+        a single cut after the final label and requires a cutter-enabled
+        printer; ``cut=False`` prints tear-off labels without cutting.
+        """
         runtime = self._runtimes.get(printer_id)
         if runtime is None:
             raise PrinterNotFoundError(printer_id)
-        if not runtime.config.cutter_enabled:
+        if cut and not runtime.config.cutter_enabled:
             raise CutterNotEnabledError(printer_id)
         if not items:
             raise ValueError("batch must contain at least one item")
@@ -442,7 +448,7 @@ class PrintManager:
                 raise TemplateNotFoundError(item.template_id)
             rendered.append(render_zpl(template.compiled, item.data, max_bytes=max_bytes))
 
-        zpl = combine_batch_zpl(rendered)
+        zpl = combine_batch_zpl(rendered, cut=cut)
         if len(zpl) > max_bytes:
             raise RenderedTooLargeError(len(zpl), max_bytes)
         return self._enqueue_job(

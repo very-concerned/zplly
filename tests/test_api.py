@@ -202,13 +202,14 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(printer_body["cutter_enabled"])
 
         response = client.post(
-            "/api/v1/print-batches",
+            "/api/v1/print/batch",
             json={
                 "printer": "shipping",
                 "items": [
                     {"template": "shipping", "data": {"name": "Ada"}},
                     {"template": "shipping", "data": {"name": "Grace"}},
                 ],
+                "cut": True,
                 "reference": "batch-1",
             },
         )
@@ -228,7 +229,8 @@ class ApiTests(unittest.TestCase):
             [
                 render_zpl(template.compiled, {"name": "Ada"}),
                 render_zpl(template.compiled, {"name": "Grace"}),
-            ]
+            ],
+            cut=True,
         )
         self.assertEqual(len(self.backend.sent), 1)
         self.assertEqual(self.backend.sent[0].data, expected)
@@ -236,13 +238,48 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(expected.count(b"^XB"), 1)
         self.assertNotIn(b"^MMT", expected)
 
-    def test_batch_requires_cutter_enabled(self) -> None:
+    def test_batch_without_cut_allowed_without_cutter(self) -> None:
+        template = make_template("shipping")
+        client = self.make_client(
+            config=make_config(make_printer("shipping")),
+            templates={"shipping": template},
+        )
+        response = client.post(
+            "/api/v1/print/batch",
+            json={
+                "printer": "shipping",
+                "items": [
+                    {"template": "shipping", "data": {"name": "Ada"}},
+                    {"template": "shipping", "data": {"name": "Grace"}},
+                ],
+            },
+        )
+        self.assertEqual(response.status_code, 202)
+        created = object_body(response)
+        job_id = created["id"]
+        assert isinstance(job_id, str)
+        completed = self.wait_for_job(client, job_id)
+        self.assertEqual(completed["kind"], "batch")
+        expected = combine_batch_zpl(
+            [
+                render_zpl(template.compiled, {"name": "Ada"}),
+                render_zpl(template.compiled, {"name": "Grace"}),
+            ],
+            cut=False,
+        )
+        self.assertEqual(self.backend.sent[0].data, expected)
+        self.assertEqual(expected.count(b"^MMT,N"), 2)
+        self.assertNotIn(b"^MMC", expected)
+        self.assertNotIn(b"^XB", expected)
+
+    def test_batch_cut_requires_cutter_enabled(self) -> None:
         client = self.make_client()
         response = client.post(
-            "/api/v1/print-batches",
+            "/api/v1/print/batch",
             json={
                 "printer": "shipping",
                 "items": [{"template": "shipping", "data": {"name": "Ada"}}],
+                "cut": True,
             },
         )
         self.assertEqual(response.status_code, 409)
@@ -262,7 +299,7 @@ class ApiTests(unittest.TestCase):
         )
 
         conflicting = client.post(
-            "/api/v1/print-batches",
+            "/api/v1/print/batch",
             json={
                 "printer": "shipping",
                 "items": [{"template": "mode", "data": {}}],
@@ -272,7 +309,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(error_code(object_body(conflicting)), "invalid_cutter_template")
 
         multi = client.post(
-            "/api/v1/print-batches",
+            "/api/v1/print/batch",
             json={
                 "printer": "shipping",
                 "items": [{"template": "multi", "data": {}}],
@@ -282,7 +319,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(error_code(object_body(multi)), "invalid_cutter_template")
 
         missing_template = client.post(
-            "/api/v1/print-batches",
+            "/api/v1/print/batch",
             json={
                 "printer": "shipping",
                 "items": [{"template": "missing", "data": {}}],
@@ -292,7 +329,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(error_code(object_body(missing_template)), "template_not_found")
 
         empty = client.post(
-            "/api/v1/print-batches",
+            "/api/v1/print/batch",
             json={"printer": "shipping", "items": []},
         )
         self.assertEqual(empty.status_code, 422)

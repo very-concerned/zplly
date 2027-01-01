@@ -16,7 +16,13 @@ from pathlib import Path
 
 from zplly import __version__
 from zplly.auth import Scope, create_key_record, load_key_records, write_key_records
-from zplly.client import JobInfo, Scalar, ServerClient, ServerClientError
+from zplly.client import (
+    BatchItemInput,
+    JobInfo,
+    Scalar,
+    ServerClient,
+    ServerClientError,
+)
 from zplly.client_config import (
     ClientConfig,
     default_client_config_path,
@@ -69,6 +75,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.command == "print":
         return _print_command(args)
+    if args.command == "print-batch":
+        return _print_batch_command(args)
     if args.command == "apikey":
         if args.apikey_command == "create":
             return _apikey_create(args.config, args.name, args.scope)
@@ -177,17 +185,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "print",
         help="submit a print job to a zplly server",
     )
-    _add_client_config_argument(print_parser)
-    print_parser.add_argument(
-        "--server",
-        default=None,
-        help="zplly server URL (overrides client config)",
-    )
-    print_parser.add_argument(
-        "--printer",
-        default=None,
-        help="printer ID (overrides client config)",
-    )
+    _add_connection_arguments(print_parser)
     print_parser.add_argument(
         "--template",
         required=True,
@@ -219,13 +217,45 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="optional client reference stored with the job",
     )
-    _add_api_key_argument(print_parser)
     print_parser.add_argument(
         "--wait",
         action="store_true",
         help="wait for the job to finish (exit non-zero unless completed)",
     )
     print_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=30.0,
+        help="seconds to wait with --wait (default: 30)",
+    )
+
+    batch_parser = subparsers.add_parser(
+        "print-batch",
+        help="submit an ordered batch of labels to a zplly server",
+    )
+    _add_connection_arguments(batch_parser)
+    batch_parser.add_argument(
+        "--file",
+        type=Path,
+        required=True,
+        help="JSON array of {template, data} items ('-' reads standard input)",
+    )
+    batch_parser.add_argument(
+        "--cut",
+        action="store_true",
+        help="cut once after the final label (requires a cutter-enabled printer)",
+    )
+    batch_parser.add_argument(
+        "--reference",
+        default=None,
+        help="optional client reference stored with the job",
+    )
+    batch_parser.add_argument(
+        "--wait",
+        action="store_true",
+        help="wait for the job to finish (exit non-zero unless completed)",
+    )
+    batch_parser.add_argument(
         "--timeout",
         type=float,
         default=30.0,
@@ -261,6 +291,21 @@ def _add_client_config_argument(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="client config file (default: $XDG_CONFIG_HOME/zplly/config.toml if present)",
     )
+
+
+def _add_connection_arguments(parser: argparse.ArgumentParser) -> None:
+    _add_client_config_argument(parser)
+    parser.add_argument(
+        "--server",
+        default=None,
+        help="zplly server URL (overrides client config)",
+    )
+    parser.add_argument(
+        "--printer",
+        default=None,
+        help="printer ID (overrides client config)",
+    )
+    _add_api_key_argument(parser)
 
 
 def _load_config_and_templates(config_path: Path) -> tuple[Config, dict[str, Template]] | None:
@@ -533,12 +578,14 @@ def _wait_for_job(
             return 1
 
 
-def _print_command(args: argparse.Namespace) -> int:
+def _resolve_client_connection(
+    args: argparse.Namespace,
+) -> tuple[str, str, ClientConfig] | None:
     try:
         client_config = load_client_config(args.client_config)
     except ClientConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
-        return 1
+        return None
     _warn_if_api_key_exposed(client_config)
 
     server_url: str | None = args.server
@@ -547,7 +594,7 @@ def _print_command(args: argparse.Namespace) -> int:
             server_url = normalize_server_url(server_url)
         except ValueError as exc:
             print(f"error: --server: {exc}", file=sys.stderr)
-            return 1
+            return None
     elif client_config.server is not None:
         server_url = client_config.server
 
@@ -557,7 +604,7 @@ def _print_command(args: argparse.Namespace) -> int:
             f"error: no server configured; pass --server or set [client] server in {config_hint}",
             file=sys.stderr,
         )
-        return 1
+        return None
 
     printer: str | None = args.printer if args.printer is not None else client_config.printer
     if printer is None:
@@ -566,10 +613,18 @@ def _print_command(args: argparse.Namespace) -> int:
             f"in {config_hint}",
             file=sys.stderr,
         )
-        return 1
+        return None
     if not printer:
         print("error: --printer must not be empty", file=sys.stderr)
+        return None
+    return server_url, printer, client_config
+
+
+def _print_command(args: argparse.Namespace) -> int:
+    connection = _resolve_client_connection(args)
+    if connection is None:
         return 1
+    server_url, printer, client_config = connection
 
     if args.timeout <= 0:
         print("error: --timeout must be greater than 0", file=sys.stderr)
@@ -600,6 +655,104 @@ def _print_command(args: argparse.Namespace) -> int:
     if not args.wait:
         return 0
     return _wait_for_job(client, job, timeout=args.timeout, description="print job")
+
+
+def _print_batch_command(args: argparse.Namespace) -> int:
+    connection = _resolve_client_connection(args)
+    if connection is None:
+        return 1
+    server_url, printer, client_config = connection
+
+    if args.timeout <= 0:
+        print("error: --timeout must be greater than 0", file=sys.stderr)
+        return 1
+
+    items = _parse_batch_file(args.file)
+    if items is None:
+        return 1
+
+    resolved_key, key_error = _resolve_api_key(args.api_key, client_config.api_key)
+    if key_error is not None:
+        print(f"error: {key_error}", file=sys.stderr)
+        return 1
+
+    client = ServerClient(server_url, api_key=resolved_key)
+    try:
+        job = client.submit_batch(
+            printer=printer,
+            items=items,
+            cut=args.cut,
+            reference=args.reference,
+        )
+    except ServerClientError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    print(_accepted_message("print batch job", job))
+    if not args.wait:
+        return 0
+    return _wait_for_job(
+        client,
+        job,
+        timeout=args.timeout,
+        description="print batch job",
+    )
+
+
+def _parse_batch_file(path: Path) -> list[BatchItemInput] | None:
+    try:
+        text = sys.stdin.read() if str(path) == "-" else path.read_text(encoding="utf-8")
+    except OSError as exc:
+        print(
+            f"error: cannot read {path}: {exc.strerror or exc}",
+            file=sys.stderr,
+        )
+        return None
+    try:
+        parsed: object = json.loads(text)
+    except json.JSONDecodeError as exc:
+        print(f"error: invalid JSON in {path}: {exc.msg}", file=sys.stderr)
+        return None
+    if not isinstance(parsed, list):
+        print(f"error: {path} must contain a JSON array of items", file=sys.stderr)
+        return None
+    if not 1 <= len(parsed) <= 100:
+        print(
+            f"error: {path} must contain between 1 and 100 items",
+            file=sys.stderr,
+        )
+        return None
+
+    items: list[BatchItemInput] = []
+    for index, raw_item in enumerate(parsed, start=1):
+        if not isinstance(raw_item, dict):
+            print(f"error: item {index} must be a JSON object", file=sys.stderr)
+            return None
+        item: dict[str, object] = {}
+        for key, value in raw_item.items():
+            if not isinstance(key, str):
+                print(f"error: item {index}: keys must be strings", file=sys.stderr)
+                return None
+            item_value: object = value
+            item[key] = item_value
+        unknown = sorted(set(item) - {"template", "data"})
+        if unknown:
+            names = ", ".join(repr(name) for name in unknown)
+            print(f"error: item {index}: unknown key(s): {names}", file=sys.stderr)
+            return None
+        template = item.get("template")
+        if not isinstance(template, str) or not template:
+            print(
+                f"error: item {index}: template must be a non-empty string",
+                file=sys.stderr,
+            )
+            return None
+        raw_data = item.get("data", {})
+        data = _parse_scalar_mapping(raw_data, f"item {index} data")
+        if data is None:
+            return None
+        items.append(BatchItemInput(template=template, data=data))
+    return items
 
 
 def _parse_print_data(
@@ -658,6 +811,10 @@ def _parse_data_json(text: str, source: str) -> dict[str, Scalar] | None:
     except json.JSONDecodeError as exc:
         print(f"error: invalid JSON in {source}: {exc.msg}", file=sys.stderr)
         return None
+    return _parse_scalar_mapping(parsed, source)
+
+
+def _parse_scalar_mapping(parsed: object, source: str) -> dict[str, Scalar] | None:
     if not isinstance(parsed, dict):
         print(f"error: {source} must contain a JSON object", file=sys.stderr)
         return None
