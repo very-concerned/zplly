@@ -154,6 +154,17 @@ class CliTests(unittest.TestCase):
     def test_package_version_matches_metadata(self) -> None:
         self.assertEqual(__version__, importlib.metadata.version("zplly"))
 
+    def test_version_locations_are_consistent(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        package_obj: object = json.loads((repo_root / "web" / "package.json").read_text())
+        openapi_obj: object = json.loads((repo_root / "web" / "openapi.json").read_text())
+        assert isinstance(package_obj, dict)
+        assert isinstance(openapi_obj, dict)
+        self.assertEqual(package_obj["version"], __version__)
+        info = openapi_obj["info"]
+        assert isinstance(info, dict)
+        self.assertEqual(info["version"], __version__)
+
     def test_openapi_export_check_and_stdout(self) -> None:
         output = self.directory / "schema" / "openapi.json"
         code, stdout, stderr = self.run_cli("openapi", "--output", str(output))

@@ -592,8 +592,10 @@ are no hand-maintained DTOs or ad-hoc `fetch` calls.
   the `read` scope just to test authentication.
 - Check in the canonical `web/openapi.json` and generate the typed client, SDK,
   and model files under `web/src/api/generated/` with `@hey-api/openapi-ts`
-  (pinned exact version) from that file. Generated files are committed and
-  reviewed like lockfiles; no generated type is edited by hand.
+  (pinned exact version) from that file. Generated files are ignored by git and
+  regenerated automatically before frontend dev/build/lint/typecheck/test (and
+  by `mise run setup`); no generated type is edited by hand and there is no
+  committed generated-code copy to drift out of sync.
 - Use the generated fetch client + SDK (built into the generated output) rather
   than hand-written fetch calls. A thin typed `apiClient` module configures its
   `auth`/interceptors from the auth store and wraps SDK calls to:
@@ -602,11 +604,12 @@ are no hand-maintained DTOs or ad-hoc `fetch` calls.
     typed `ApiError` (status + code + message),
   - route 401 responses through the auth-actions callback (clear key/cache,
     return to `/auth`) and expose 403/409/422/5xx errors to screens.
-- Scripts: `npm run api:generate` regenerates the generated client from
-  `web/openapi.json`; `npm run api:check` regenerates into a temp directory and
-  fails on drift. CI runs `zplly openapi --check web/openapi.json` and
-  `npm run api:check`, so any backend API change and its checked-in schema/types
-  must land together.
+- Scripts: `npm run api:generate` regenerates the ignored client from
+  `web/openapi.json`; npm lifecycle hooks run it before dev/build/lint/
+  typecheck/test, while `npm run check` regenerates once and then runs the
+  checks sequentially. CI runs `zplly openapi --check web/openapi.json` and the
+  frontend checks/build, so any backend API change and the checked-in
+  `web/openapi.json` must land together.
 - TanStack Query owns server state with query keys built from generated path
   parameters and query objects. Mutations invalidate specific template/job
   queries. Printers and active jobs poll with `refetchInterval` (and stop in

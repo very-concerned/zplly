@@ -8,6 +8,7 @@ description = "Create the development virtual environment and install dependenci
 run = [
   "uv sync --extra server --extra client",
   "npm --prefix web ci",
+  "npm --prefix web run api:generate",
 ]
 
 [tasks.format]
@@ -50,9 +51,9 @@ run = "npm --prefix web run typecheck"
 description = "Run frontend tests with Vitest"
 run = "npm --prefix web run test"
 
-[tasks.web-api-check]
-description = "Check generated frontend API code matches web/openapi.json"
-run = "npm --prefix web run api:check"
+[tasks.api-check]
+description = "Check committed web/openapi.json matches the backend schema"
+run = "uv run --no-sync zplly openapi --check web/openapi.json"
 
 [tasks.web-build]
 description = "Build the production frontend bundle"
@@ -64,14 +65,7 @@ run = "npm --prefix web run dev"
 
 [tasks.web-check]
 description = "Run all frontend checks"
-depends = [
-  "web-format-check",
-  "web-lint",
-  "web-typecheck",
-  "web-test",
-  "web-api-check",
-  "web-build",
-]
+run = "npm --prefix web run check"
 
 [tasks.api-generate]
 description = "Regenerate web/openapi.json and the TypeScript client/SDK"
@@ -80,6 +74,10 @@ run = [
   "npm --prefix web run api:generate",
 ]
 
+[tasks.bump-version]
+description = "Bump version across Python, npm, lockfiles, and web/openapi.json"
+run = "uv run --no-sync python scripts/bump_version.py"
+
 [tasks.check]
 description = "Run all required checks"
-depends = ["format-check", "lint", "typecheck", "test", "web-check"]
+depends = ["format-check", "lint", "typecheck", "test", "web-check", "api-check"]

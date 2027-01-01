@@ -13,4 +13,5 @@ web/node_modules/
 !web/.npmrc
 web/dist/
 web/coverage/
+web/src/api/generated/
 zplly/web_static/
