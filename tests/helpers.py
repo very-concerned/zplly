@@ -8,6 +8,7 @@ from pathlib import Path
 from zplly.config import (
     AuthConfig,
     Config,
+    CutterConfig,
     MediaConfig,
     MediaTracking,
     PrinterConfig,
@@ -48,6 +49,7 @@ def make_printer(
     poll_interval_seconds: float = 0.01,
     write_timeout_seconds: float = 1.0,
     media: MediaConfig | None = None,
+    cutter: CutterConfig | None = None,
 ) -> PrinterConfig:
     return PrinterConfig(
         id=printer_id,
@@ -60,6 +62,7 @@ def make_printer(
         poll_interval_seconds=poll_interval_seconds,
         write_timeout_seconds=write_timeout_seconds,
         media=media,
+        cutter=cutter,
     )
 
 

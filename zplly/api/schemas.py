@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from zplly.config import MediaConfig, MediaTracking
-from zplly.jobs import BlockedReason, JobStatus, JobView
+from zplly.jobs import BlockedReason, JobKind, JobStatus, JobView
 from zplly.manager import CalibrationResult, PrinterView
 from zplly.printers.base import PrinterStatus
 from zplly.templates import Template
@@ -35,6 +35,25 @@ class PrintRequest(BaseModel):
     printer: str = Field(min_length=1, max_length=64)
     template: str = Field(min_length=1, max_length=64)
     data: dict[str, str | int | float | bool] = Field(default_factory=dict)
+    cut: bool = False
+    reference: str | None = Field(default=None, min_length=1, max_length=256)
+
+
+class BatchItemRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    template: str = Field(min_length=1, max_length=64)
+    data: dict[str, str | int | float | bool] = Field(default_factory=dict)
+
+
+class BatchPrintRequest(BaseModel):
+    """Request body for submitting an ordered batch of labels."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    printer: str = Field(min_length=1, max_length=64)
+    items: list[BatchItemRequest] = Field(min_length=1, max_length=100)
+    cut: bool = False
     reference: str | None = Field(default=None, min_length=1, max_length=256)
 
 
@@ -51,6 +70,8 @@ class JobResponse(BaseModel):
     bytes_written: int | None
     error: ErrorDetail | None
     blocked_reason: BlockedReason | None
+    kind: JobKind
+    item_count: int
 
     @classmethod
     def from_view(cls, view: JobView) -> JobResponse:
@@ -71,6 +92,8 @@ class JobResponse(BaseModel):
                 else ErrorDetail(code=view.error.code, message=view.error.message)
             ),
             blocked_reason=view.blocked_reason,
+            kind=view.kind,
+            item_count=view.item_count,
         )
 
 
@@ -105,6 +128,7 @@ class PrinterResponse(BaseModel):
     last_seen_at: datetime | None
     error: ErrorDetail | None
     media: MediaResponse | None
+    cutter_enabled: bool
 
     @classmethod
     def from_view(cls, view: PrinterView) -> PrinterResponse:
@@ -121,6 +145,7 @@ class PrinterResponse(BaseModel):
                 else ErrorDetail(code=view.error.code, message=view.error.message)
             ),
             media=(None if view.media is None else MediaResponse.from_config(view.media)),
+            cutter_enabled=view.cutter_enabled,
         )
 
 

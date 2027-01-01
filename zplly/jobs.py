@@ -39,6 +39,11 @@ class BlockedReason(StrEnum):
     PRINTER_ERROR = "printer_error"
 
 
+class JobKind(StrEnum):
+    PRINT = "print"
+    BATCH = "batch"
+
+
 @dataclass(frozen=True, slots=True)
 class JobError:
     code: str
@@ -65,6 +70,8 @@ class Job:
     finished_at: datetime | None = None
     bytes_written: int | None = None
     error: JobError | None = None
+    kind: JobKind = JobKind.PRINT
+    item_count: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +90,8 @@ class JobView:
     bytes_written: int | None
     error: JobError | None
     blocked_reason: BlockedReason | None
+    kind: JobKind
+    item_count: int
 
 
 def make_job_view(job: Job, *, blocked_reason: BlockedReason | None = None) -> JobView:
@@ -99,6 +108,8 @@ def make_job_view(job: Job, *, blocked_reason: BlockedReason | None = None) -> J
         bytes_written=job.bytes_written,
         error=job.error,
         blocked_reason=blocked_reason if job.status is JobStatus.QUEUED else None,
+        kind=job.kind,
+        item_count=job.item_count,
     )
 
 
@@ -144,7 +155,11 @@ class JobStore:
         template_id: str,
         reference: str | None,
         zpl: bytes,
+        kind: JobKind = JobKind.PRINT,
+        item_count: int = 1,
     ) -> Job:
+        if item_count < 1:
+            raise ValueError("item_count must be at least 1")
         now = self._clock()
         job = Job(
             id=str(uuid.uuid4()),
@@ -154,6 +169,8 @@ class JobStore:
             zpl=zpl,
             total_bytes=len(zpl),
             created_at=now,
+            kind=kind,
+            item_count=item_count,
         )
         self._jobs[job.id] = job
         self._queues.setdefault(printer_id, deque()).append(job.id)

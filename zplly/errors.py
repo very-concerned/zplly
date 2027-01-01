@@ -74,6 +74,24 @@ class QueueFullError(ZpllyError):
         super().__init__(message)
 
 
+class CutterNotEnabledError(ZpllyError):
+    """A batch was submitted to a printer without cutter support enabled."""
+
+    def __init__(self, printer_id: str) -> None:
+        self.printer_id = printer_id
+        super().__init__(
+            f"printer {printer_id!r} does not have a cutter enabled; "
+            "add [printers.cutter] enabled = true"
+        )
+
+
+class CutterTemplateError(ZpllyError):
+    """A template conflicts with server-managed cutter/batch print commands."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+
+
 class JobNotFoundError(ZpllyError):
     """The requested job ID does not exist or has been pruned."""
 

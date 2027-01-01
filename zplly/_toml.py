@@ -46,6 +46,12 @@ def expect_str(value: object, path: str) -> str:
     return value
 
 
+def expect_bool(value: object, path: str) -> bool:
+    if not isinstance(value, bool):
+        raise TomlValueError(f"{path}: expected a boolean")
+    return value
+
+
 def expect_nonempty_str(value: object, path: str) -> str:
     text = expect_str(value, path)
     if not text:

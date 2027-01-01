@@ -82,7 +82,7 @@ def build_test_label_zpl(printer: PrinterConfig) -> bytes:
     if media.tracking is MediaTracking.CONTINUOUS:
         commands.append(f"^LL{height_dots}")
     commands.extend(_alignment_commands(media))
-    commands.extend(["^MMT", "^LH0,0"])
+    commands.append("^LH0,0")
     for y_position, font_size, text in zip(y_positions, font_sizes, template_texts, strict=True):
         commands.append(f"^FO{x_margin},{y_position}^A0N,{font_size},{font_size}^FD{text}^FS")
     commands.append("^XZ")

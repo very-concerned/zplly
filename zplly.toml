@@ -33,3 +33,6 @@ height_mm = 25.4
 dpmm = 8
 label_top_dots = 0
 left_shift_dots = 0
+
+[printers.cutter]
+enabled = true

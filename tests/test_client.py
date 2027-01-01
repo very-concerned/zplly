@@ -4,6 +4,7 @@ import unittest
 
 from tests.http_stub import StubHttpServer
 from zplly.client import (
+    BatchItemInput,
     ServerClient,
     ServerRequestError,
     ServerResponseError,
@@ -34,6 +35,8 @@ def job_payload(*, job_id: str = "job-1", status: str = "completed") -> dict[str
         "bytes_written": 100 if terminal and status == "completed" else None,
         "error": None,
         "blocked_reason": None,
+        "kind": "print",
+        "item_count": 1,
     }
 
 
@@ -135,6 +138,29 @@ class ServerClientTests(unittest.TestCase):
             [{"printer": "shipping", "template": "shipping", "data": {}}],
         )
 
+    def test_submit_print_cut_flag_is_optional(self) -> None:
+        server = self.make_server(
+            {("POST", "/api/v1/print"): [(202, job_payload(status="queued"))]}
+        )
+        client = ServerClient(server.base_url, timeout=2.0)
+        client.submit_print(
+            printer="shipping",
+            template="shipping",
+            data={},
+            cut=True,
+        )
+        self.assertEqual(
+            server.bodies,
+            [
+                {
+                    "printer": "shipping",
+                    "template": "shipping",
+                    "data": {},
+                    "cut": True,
+                }
+            ],
+        )
+
     def test_invalid_job_response(self) -> None:
         server = self.make_server(
             {("POST", "/api/v1/print"): [(202, {"id": "job-1", "status": "bogus"})]}
@@ -143,6 +169,60 @@ class ServerClientTests(unittest.TestCase):
         with self.assertRaises(ServerResponseError) as caught:
             client.submit_print(printer="shipping", template="shipping", data={})
         self.assertIn("invalid job response", str(caught.exception))
+
+    def test_submit_batch_sends_items_and_cut_flag(self) -> None:
+        payload = job_payload(status="queued")
+        payload["kind"] = "batch"
+        payload["template"] = "__batch__"
+        payload["item_count"] = 2
+        server = self.make_server({("POST", "/api/v1/print/batch"): [(202, payload)]})
+        client = ServerClient(server.base_url, timeout=2.0)
+        job = client.submit_batch(
+            printer="shipping",
+            items=[
+                BatchItemInput("shipping", {"name": "Ada"}),
+                BatchItemInput("shipping", {"name": "Grace"}),
+            ],
+            cut=True,
+            reference="batch-1",
+        )
+        self.assertEqual(job.kind.value, "batch")
+        self.assertEqual(job.item_count, 2)
+        self.assertEqual(
+            server.bodies,
+            [
+                {
+                    "printer": "shipping",
+                    "items": [
+                        {"template": "shipping", "data": {"name": "Ada"}},
+                        {"template": "shipping", "data": {"name": "Grace"}},
+                    ],
+                    "cut": True,
+                    "reference": "batch-1",
+                }
+            ],
+        )
+
+    def test_submit_batch_defaults_to_no_cut_and_no_reference(self) -> None:
+        payload = job_payload(status="queued")
+        payload["kind"] = "batch"
+        payload["template"] = "__batch__"
+        server = self.make_server({("POST", "/api/v1/print/batch"): [(202, payload)]})
+        client = ServerClient(server.base_url, timeout=2.0)
+        client.submit_batch(
+            printer="shipping",
+            items=[BatchItemInput("shipping", {"name": "Ada"})],
+        )
+        self.assertEqual(
+            server.bodies,
+            [
+                {
+                    "printer": "shipping",
+                    "items": [{"template": "shipping", "data": {"name": "Ada"}}],
+                    "cut": False,
+                }
+            ],
+        )
 
     def test_ids_are_url_quoted(self) -> None:
         server = self.make_server(

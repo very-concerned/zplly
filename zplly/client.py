@@ -10,13 +10,19 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from zplly.jobs import BlockedReason, JobStatus
+from zplly.jobs import BlockedReason, JobKind, JobStatus
 
 type Scalar = str | int | float | bool
+
+
+@dataclass(frozen=True, slots=True)
+class BatchItemInput:
+    template: str
+    data: Mapping[str, Scalar]
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +47,8 @@ class JobInfo:
     bytes_written: int | None
     error: ErrorInfo | None
     blocked_reason: BlockedReason | None
+    kind: JobKind
+    item_count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +107,7 @@ class ServerClient:
         printer: str,
         template: str,
         data: Mapping[str, Scalar],
+        cut: bool = False,
         reference: str | None = None,
     ) -> JobInfo:
         payload: dict[str, object] = {
@@ -106,9 +115,32 @@ class ServerClient:
             "template": template,
             "data": dict(data),
         }
+        if cut:
+            payload["cut"] = True
         if reference is not None:
             payload["reference"] = reference
         raw = self._request_json("POST", "/api/v1/print", json_body=payload)
+        return _parse_job(raw)
+
+    def submit_batch(
+        self,
+        *,
+        printer: str,
+        items: Sequence[BatchItemInput],
+        cut: bool = False,
+        reference: str | None = None,
+    ) -> JobInfo:
+        payload_items: list[dict[str, object]] = [
+            {"template": item.template, "data": dict(item.data)} for item in items
+        ]
+        payload: dict[str, object] = {
+            "printer": printer,
+            "items": payload_items,
+            "cut": cut,
+        }
+        if reference is not None:
+            payload["reference"] = reference
+        raw = self._request_json("POST", "/api/v1/print/batch", json_body=payload)
         return _parse_job(raw)
 
     def calibrate(self, printer_id: str) -> CalibrationInfo:
@@ -195,6 +227,20 @@ def _parse_job(raw: object) -> JobInfo:
         except ValueError as exc:
             raise ServerResponseError("zplly server returned an invalid job response") from exc
 
+    kind = JobKind.PRINT
+    raw_kind = obj.get("kind")
+    if raw_kind is not None:
+        if not isinstance(raw_kind, str):
+            raise ServerResponseError("zplly server returned an invalid job response")
+        try:
+            kind = JobKind(raw_kind)
+        except ValueError as exc:
+            raise ServerResponseError("zplly server returned an invalid job response") from exc
+
+    item_count = _optional_int(obj, "item_count", "job") if "item_count" in obj else 1
+    if item_count is None or item_count < 1:
+        raise ServerResponseError("zplly server returned an invalid job response")
+
     return JobInfo(
         id=_require_str(obj, "id", "job"),
         status=status,
@@ -208,6 +254,8 @@ def _parse_job(raw: object) -> JobInfo:
         bytes_written=_optional_int(obj, "bytes_written", "job"),
         error=_optional_error(obj.get("error")),
         blocked_reason=blocked_reason,
+        kind=kind,
+        item_count=item_count,
     )
 
 

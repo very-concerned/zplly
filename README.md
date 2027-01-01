@@ -11,6 +11,9 @@ prints the result on a locally attached Zebra-compatible USB label printer.
 - Optional per-printer media profile (label size, resolution, gap/mark/
   continuous tracking, fine alignment offsets) with calibration and built-in
   test-print commands.
+- Batch printing: print ordered labels as one non-interleaved job, with an
+  opt-in single cut after the final label; single-label print jobs can also
+  opt in to a cut on cutter-enabled printers.
 - In-memory FIFO queue per printer; jobs wait while the printer is off or
   unplugged and resume when it comes back.
 - REST API, interactive Swagger docs, and `zplly doctor` diagnostics.
@@ -105,6 +108,9 @@ dpmm = 8                      # 203 dpi = 8 dots/mm
 # gap_mm = 3.0                # optional descriptive metadata
 label_top_dots = 0            # optional; ^LT range -120..120
 left_shift_dots = 0           # optional; ^LS sign/range -9999..9999
+
+[printers.cutter]
+enabled = true                # optional; required for batches with cut = true
 ```
 
 Queue limits and retention default to the values in `zplly.toml`; unknown keys
@@ -291,6 +297,8 @@ Flags:
   `123`, preserving leading zeros); JSON preserves strings, integers, finite
   numbers, and booleans. Do not mix the three sources. With no data source,
   `{}` is sent.
+- `--cut` cuts once after the label; requires a cutter-enabled printer and a
+  single-label template. Without it the default is no cut.
 - `--reference TEXT` sets the optional client reference.
 - `--wait` polls until the job finishes and exits non-zero unless it reaches
   `completed`; `--timeout SECONDS` controls the wait (default 30). Without
@@ -515,7 +523,8 @@ public. Errors use `{"error": {"code": "...", "message": "..."}}`.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/healthz` | Liveness (printer offline does not make the server unhealthy). |
-| `POST` | `/api/v1/print` | Render a template and enqueue a print job (`202`). |
+| `POST` | `/api/v1/print` | Render a template and enqueue a print job; optional `cut` after the label (`202`). |
+| `POST` | `/api/v1/print/batch` | Render ordered labels as one batch job; optionally cut after the last label (`202`). |
 | `GET` | `/api/v1/jobs` | Recent jobs; filters `printer`, `status`; `limit` 1–500 (default 100). |
 | `GET` | `/api/v1/jobs/{id}` | Job status and error details. |
 | `DELETE` | `/api/v1/jobs/{id}` | Cancel a job while it is still `queued`. |
@@ -587,12 +596,95 @@ Response (`202 Accepted`):
   "bytes_total": 123,
   "bytes_written": null,
   "error": null,
-  "blocked_reason": "printer_offline"
+  "blocked_reason": "printer_offline",
+  "kind": "print",
+  "item_count": 1
 }
 ```
 
 Poll `GET /api/v1/jobs/{id}` for progress. Rendered ZPL and request data are
 not returned by the API and are dropped from memory when a job finishes.
+
+Set `"cut": true` on the print request to cut once after the label. It requires
+the printer to have `[printers.cutter] enabled = true`, a single-label template
+(no managed `^MM`/`^XB`/`^PQ`/`^CN`/`~JK` commands), and otherwise returns
+`409 cutter_not_enabled` or `422 invalid_cutter_template`. The default
+`"cut": false` on cutter-enabled printers selects tear-off mode.
+
+### Batch printing and cutting
+
+A batch prints an ordered list of single-label items as one non-interleaved
+job. Cutting is optional: `"cut": false` is the default and prints tear-off
+labels without running the cutter; `"cut": true` additionally requires the
+printer to have `[printers.cutter] enabled = true` and cuts once after the last
+label.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/print/batch \
+  -H "Authorization: Bearer $ZPLLY_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{
+        "printer": "shipping",
+        "reference": "batch-1234",
+        "cut": true,
+        "items": [
+          {"template": "asset", "data": {"asset_id": "123"}},
+          {"template": "asset", "data": {"asset_id": "456"}}
+        ]
+      }'
+```
+
+The response is `202 Accepted` with the usual job fields plus
+`"kind": "batch"`, `"template": "__batch__"`, and `"item_count"`. Poll the job
+like any other; a batch occupies one queue slot and no other job can interleave
+between its labels. Limits: 1–100 items per batch, `max_zpl_bytes` applies to
+each item and to the combined batch stream, and each item must render exactly
+one `^XA ... ^XZ` label.
+
+How print mode and cutting are produced:
+
+- In a batch, templates must not contain `^MM`, `^XB`, `^PQ`, `^CN`, or `~JK`;
+  submission is rejected with `invalid_cutter_template` otherwise.
+- On cutter-enabled printers, regular jobs (and test-print) explicitly select
+  Tear-off (`^MMT,N`) inside their own label, so earlier batches cannot make a
+  later single job auto-cut.
+- A batch with `"cut": false` selects Tear-off (`^MMT,N`) on every label and
+  never triggers a cut.
+- A batch with `"cut": true` selects Cutter mode (`^MMC,N`) on its first label,
+  carries `^XB` on every label except the last to suppress cutting/backfeed,
+  and lets the last label trigger the single cut. A single print with
+  `"cut": true` uses the same wrapper for its one label. Print mode is carried
+  by the rendered labels themselves rather than a trailing restore format, so
+  a partial or failed write cannot leave a cutter mode affecting the next
+  regular job.
+
+Cutting requires a printer with a cutter option and compatible firmware. The
+batch write is one job: a zero-byte failure is retried, while a partial write
+becomes `unknown` and is never retried or auto-cut again.
+
+### Batch CLI
+
+`zplly print-batch` submits the same request using the XDG client config,
+`--server`/`--printer` overrides, and API-key precedence described under
+"Printing from the CLI". The batch file is a JSON array of items:
+
+```json
+[
+  {"template": "asset", "data": {"asset_id": "123"}},
+  {"template": "asset", "data": {"asset_id": "456"}}
+]
+```
+
+```bash
+zplly print-batch --file batch.json                 # no cut (default)
+zplly print-batch --file batch.json --cut           # cut once after last label
+zplly print-batch --file - --cut --wait --timeout 60
+```
+
+`--file -` reads the JSON array from stdin. `--cut` requires the target
+printer's config to have `[printers.cutter] enabled = true`; without it, the
+server returns `409 cutter_not_enabled`. `--reference`, `--wait`, and
+`--timeout` work the same as for `zplly print`.
 
 ### Job states
 
@@ -618,9 +710,9 @@ dropped.
 - `401`: `unauthorized` (missing or invalid API key)
 - `403`: `insufficient_scope`
 - `404`: `printer_not_found`, `template_not_found`, `job_not_found`
-- `409`: `job_not_cancellable`, `media_profile_missing`
+- `409`: `job_not_cancellable`, `media_profile_missing`, `cutter_not_enabled`
 - `413`: `request_too_large` (HTTP body limit), `rendered_zpl_too_large`
-- `422`: `validation_error`, `missing_value`, `invalid_value`
+- `422`: `validation_error`, `missing_value`, `invalid_value`, `invalid_cutter_template`
 - `429`: `queue_full`
 - `502`: `printer_command_failed`
 - `503`: `printer_unavailable`

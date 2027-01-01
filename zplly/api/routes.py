@@ -9,6 +9,7 @@ from fastapi import status as http_status
 
 from zplly.api.auth import require_scope
 from zplly.api.schemas import (
+    BatchPrintRequest,
     CalibrationResponse,
     HealthResponse,
     JobResponse,
@@ -20,7 +21,7 @@ from zplly.api.schemas import (
 from zplly.auth import ApiKeyIdentity, Scope
 from zplly.errors import JobNotFoundError, PrinterNotFoundError, TemplateNotFoundError
 from zplly.jobs import JobStatus
-from zplly.manager import PrintManager
+from zplly.manager import BatchItem, PrintManager
 
 router = APIRouter()
 
@@ -58,6 +59,28 @@ async def submit_print(
         printer_id=payload.printer,
         template_id=payload.template,
         data=payload.data,
+        cut=payload.cut,
+        reference=payload.reference,
+    )
+    return JobResponse.from_view(view)
+
+
+@router.post(
+    "/api/v1/print/batch",
+    response_model=JobResponse,
+    status_code=http_status.HTTP_202_ACCEPTED,
+    tags=["printing"],
+)
+async def submit_batch(
+    payload: BatchPrintRequest,
+    manager: ManagerDep,
+    _auth: AuthPrint,
+) -> JobResponse:
+    items = [BatchItem(template_id=item.template, data=item.data) for item in payload.items]
+    view = manager.submit_batch(
+        printer_id=payload.printer,
+        items=items,
+        cut=payload.cut,
         reference=payload.reference,
     )
     return JobResponse.from_view(view)
