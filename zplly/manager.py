@@ -8,7 +8,6 @@ import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from types import MappingProxyType
 
 from zplly.batches import combine_batch_zpl, prepare_standard_zpl
 from zplly.config import Config, MediaConfig, PrinterConfig
@@ -45,7 +44,7 @@ from zplly.printers.base import (
     probe_error,
 )
 from zplly.rendering import render_zpl
-from zplly.templates import Template
+from zplly.templates import Template, TemplateStore
 
 logger = logging.getLogger(__name__)
 TEST_PRINT_TEMPLATE_ID = "__test_print__"
@@ -343,7 +342,7 @@ class PrintManager:
         clock: Clock = utc_now,
     ) -> None:
         self.config = config
-        self.templates: Mapping[str, Template] = MappingProxyType(dict(templates))
+        self._template_store = TemplateStore(config.templates.directory, templates)
         self._clock = clock
         self._store = JobStore(
             retained_jobs=config.queue.retained_jobs,
@@ -366,6 +365,62 @@ class PrintManager:
 
         self._started = False
         self._stopped = False
+
+    @property
+    def templates(self) -> Mapping[str, Template]:
+        """Return a snapshot of the currently configured templates."""
+        return self._template_store.snapshot()
+
+    def list_templates(self) -> list[Template]:
+        return self._template_store.list_templates()
+
+    def get_template(self, template_id: str) -> Template | None:
+        return self._template_store.get(template_id)
+
+    def create_template(
+        self,
+        template_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        zpl: str,
+        width_mm: float | None = None,
+        height_mm: float | None = None,
+        gap_mm: float | None = None,
+    ) -> Template:
+        return self._template_store.create_template(
+            template_id,
+            name=name,
+            description=description,
+            zpl=zpl,
+            width_mm=width_mm,
+            height_mm=height_mm,
+            gap_mm=gap_mm,
+        )
+
+    def update_template(
+        self,
+        template_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        zpl: str,
+        width_mm: float | None = None,
+        height_mm: float | None = None,
+        gap_mm: float | None = None,
+    ) -> Template:
+        return self._template_store.update_template(
+            template_id,
+            name=name,
+            description=description,
+            zpl=zpl,
+            width_mm=width_mm,
+            height_mm=height_mm,
+            gap_mm=gap_mm,
+        )
+
+    def delete_template(self, template_id: str) -> None:
+        self._template_store.delete_template(template_id)
 
     async def start(self) -> None:
         """Start workers and wait for their initial printer probes."""
@@ -405,7 +460,7 @@ class PrintManager:
         if cut and not runtime.config.cutter_enabled:
             raise CutterNotEnabledError(printer_id)
 
-        template = self.templates.get(template_id)
+        template = self._template_store.get(template_id)
         if template is None:
             raise TemplateNotFoundError(template_id)
 
@@ -455,7 +510,7 @@ class PrintManager:
         max_bytes = self.config.queue.max_zpl_bytes
         rendered: list[bytes] = []
         for item in items:
-            template = self.templates.get(item.template_id)
+            template = self._template_store.get(item.template_id)
             if template is None:
                 raise TemplateNotFoundError(item.template_id)
             rendered.append(render_zpl(template.compiled, item.data, max_bytes=max_bytes))

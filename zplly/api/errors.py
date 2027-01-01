@@ -21,7 +21,10 @@ from zplly.errors import (
     PrinterUnavailableError,
     QueueFullError,
     RenderedTooLargeError,
+    TemplateExistsError,
     TemplateNotFoundError,
+    TemplateStorageError,
+    TemplateValidationError,
     ZpllyError,
 )
 
@@ -54,6 +57,12 @@ def map_domain_error(exc: ZpllyError) -> tuple[int, str, str]:
         return 404, "printer_not_found", str(exc)
     if isinstance(exc, TemplateNotFoundError):
         return 404, "template_not_found", str(exc)
+    if isinstance(exc, TemplateExistsError):
+        return 409, "template_exists", str(exc)
+    if isinstance(exc, TemplateValidationError):
+        return 422, "invalid_template", str(exc)
+    if isinstance(exc, TemplateStorageError):
+        return 500, "template_storage_error", str(exc)
     if isinstance(exc, MissingFieldValueError):
         return 422, "missing_value", str(exc)
     if isinstance(exc, InvalidFieldValueError):

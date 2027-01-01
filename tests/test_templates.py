@@ -5,8 +5,14 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from zplly.errors import TemplateError
-from zplly.templates import load_template, load_templates
+from zplly.errors import (
+    TemplateError,
+    TemplateExistsError,
+    TemplateNotFoundError,
+    TemplateStorageError,
+    TemplateValidationError,
+)
+from zplly.templates import TemplateStore, load_template, load_templates
 
 
 class TemplateTests(unittest.TestCase):
@@ -194,6 +200,39 @@ class TemplateTests(unittest.TestCase):
                 path = self.write_file(name, "zpl = '''^XA^XZ'''\n")
                 self.assert_template_error(path, "template filename")
 
+    def test_template_metadata_is_optional_and_validated(self) -> None:
+        path = self.write_file(
+            "shipping.toml",
+            """
+            name = "Shipping label"
+            width_mm = 101.6
+            height_mm = 152.4
+            gap_mm = 3
+            zpl = '''^XA^FDStatic^FS^XZ'''
+            """,
+        )
+        template = load_template(path)
+        self.assertEqual(template.width_mm, 101.6)
+        self.assertEqual(template.height_mm, 152.4)
+        self.assertEqual(template.gap_mm, 3.0)
+
+    def test_template_metadata_rejects_invalid_values(self) -> None:
+        cases = {
+            "width zero": ("width_mm = 0.0", "template.width_mm"),
+            "height negative": ("height_mm = -1.0", "template.height_mm"),
+            "gap negative": ("gap_mm = -0.5", "template.gap_mm"),
+            "width wrong type": ('width_mm = "50"', "template.width_mm: expected a number"),
+            "height nan": ("height_mm = nan", "template.height_mm"),
+            "gap inf": ("gap_mm = inf", "template.gap_mm"),
+        }
+        for name, (extra, expected) in cases.items():
+            with self.subTest(case=name):
+                path = self.write_file(
+                    "shipping.toml",
+                    f"{extra}\nzpl = '''^XA^XZ'''\n",
+                )
+                self.assert_template_error(path, expected)
+
     def test_example_style_template_loads(self) -> None:
         path = self.write_file(
             "shipping.toml",
@@ -211,6 +250,126 @@ class TemplateTests(unittest.TestCase):
         )
         template = load_template(path)
         self.assertEqual(template.compiled.placeholders, ("order_id", "customer_name"))
+
+
+class TemplateStoreTests(unittest.TestCase):
+    ZPL = "^XA\n^FO10,10^A0N,20,20^FDHello ${name}^FS\n^XZ\n"
+
+    def setUp(self) -> None:
+        self._temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temp_dir.cleanup)
+        self.directory = Path(self._temp_dir.name) / "templates"
+        self.directory.mkdir()
+
+    def test_create_update_and_delete_persist_toml_files(self) -> None:
+        store = TemplateStore(self.directory)
+        created = store.create_template(
+            "shipping",
+            name="Shipping label",
+            description="4 x 6 label",
+            width_mm=101.6,
+            height_mm=152.4,
+            gap_mm=3.0,
+            zpl=self.ZPL,
+        )
+        path = self.directory / "shipping.toml"
+        self.assertEqual(created.source_path, path.resolve())
+        self.assertTrue(path.is_file())
+        loaded = load_template(path)
+        self.assertEqual(loaded.name, "Shipping label")
+        self.assertEqual(loaded.description, "4 x 6 label")
+        self.assertEqual(loaded.width_mm, 101.6)
+        self.assertEqual(loaded.height_mm, 152.4)
+        self.assertEqual(loaded.gap_mm, 3.0)
+        self.assertEqual(loaded.zpl, self.ZPL)
+        self.assertEqual(loaded.compiled.placeholders, ("name",))
+        self.assertEqual(store.get("shipping"), created)
+        self.assertEqual(store.list_templates(), [created])
+        self.assertEqual(store.snapshot(), {"shipping": created})
+
+        updated = store.update_template(
+            "shipping",
+            description=None,
+            height_mm=50.8,
+            zpl="^XA^FDUpdated^FS^XZ",
+        )
+        self.assertEqual(updated.name, "shipping")
+        self.assertIsNone(updated.description)
+        self.assertIsNone(updated.width_mm)
+        self.assertEqual(updated.height_mm, 50.8)
+        self.assertIsNone(updated.gap_mm)
+        loaded_update = load_template(path)
+        self.assertEqual(loaded_update, updated)
+        self.assertEqual(load_templates(self.directory), {"shipping": updated})
+
+        store.delete_template("shipping")
+        self.assertIsNone(store.get("shipping"))
+        self.assertEqual(store.list_templates(), [])
+        self.assertFalse(path.exists())
+        self.assertEqual(load_templates(self.directory), {})
+
+    def test_create_rejects_duplicates_and_missing_updates(self) -> None:
+        store = TemplateStore(self.directory)
+        store.create_template("shipping", zpl="^XA^FDOne^FS^XZ")
+
+        with self.assertRaises(TemplateExistsError):
+            store.create_template("shipping", zpl="^XA^FDTwo^FS^XZ")
+        self.assertEqual(
+            load_template(self.directory / "shipping.toml").zpl,
+            "^XA^FDOne^FS^XZ",
+        )
+        with self.assertRaises(TemplateNotFoundError):
+            store.update_template("missing", zpl="^XA^XZ")
+        with self.assertRaises(TemplateNotFoundError):
+            store.delete_template("missing")
+
+    def test_invalid_create_or_update_leaves_existing_file_untouched(self) -> None:
+        store = TemplateStore(self.directory)
+        original = "^XA^FDOriginal^FS^XZ"
+        store.create_template("shipping", zpl=original)
+        path = self.directory / "shipping.toml"
+        before = path.read_bytes()
+
+        with self.assertRaises(TemplateValidationError):
+            store.create_template("bad", zpl="not zpl")
+        self.assertFalse((self.directory / "bad.toml").exists())
+        with self.assertRaises(TemplateValidationError):
+            store.create_template("bad-width", width_mm=0.0, zpl="^XA^XZ")
+        with self.assertRaises(TemplateValidationError):
+            store.create_template("../escape", zpl="^XA^XZ")
+
+        with self.assertRaises(TemplateValidationError):
+            store.update_template("shipping", zpl="^XA^FDUnterminated")
+        self.assertEqual(path.read_bytes(), before)
+        unchanged = store.get("shipping")
+        assert unchanged is not None
+        self.assertEqual(unchanged.zpl, original)
+
+    def test_missing_templates_directory_is_a_storage_error(self) -> None:
+        store = TemplateStore(self.directory / "missing")
+        with self.assertRaises(TemplateStorageError):
+            store.create_template("shipping", zpl="^XA^XZ")
+
+    def test_serialization_round_trips_tricky_text(self) -> None:
+        store = TemplateStore(self.directory)
+        description = 'Quotes " and \\ backslash\nand tab\tand control \x01'
+        zpl = "^XA\n^FDIt's got ''' quotes^FS\n^XZ\n"
+        created = store.create_template(
+            "tricky",
+            name='A "quoted" name',
+            description=description,
+            zpl=zpl,
+        )
+        loaded = load_template(self.directory / "tricky.toml")
+        self.assertEqual(loaded, created)
+        self.assertEqual(loaded.description, description)
+        self.assertEqual(loaded.zpl, zpl)
+
+        single_line = store.update_template(
+            "tricky",
+            zpl="^XA^FDOne line ending '^FS^XZ",
+        )
+        self.assertEqual(load_template(self.directory / "tricky.toml"), single_line)
 
 
 if __name__ == "__main__":

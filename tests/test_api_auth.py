@@ -96,6 +96,17 @@ class ApiAuthTests(unittest.TestCase):
             ("GET", "/api/v1/templates/shipping", None),
             (
                 "POST",
+                "/api/v1/templates",
+                {"id": "new", "zpl": "^XA^XZ"},
+            ),
+            (
+                "PUT",
+                "/api/v1/templates/shipping",
+                {"zpl": "^XA^XZ"},
+            ),
+            ("DELETE", "/api/v1/templates/shipping", None),
+            (
+                "POST",
                 "/api/v1/print",
                 {
                     "printer": "shipping",
@@ -175,6 +186,16 @@ class ApiAuthTests(unittest.TestCase):
                 denied_post = client.post(path)
                 self.assertEqual(denied_post.status_code, 403)
                 self.assertEqual(error_code(denied_post.json()), "insufficient_scope")
+        template_requests: list[tuple[str, str, dict[str, object]]] = [
+            ("POST", "/api/v1/templates", {"id": "new", "zpl": "^XA^XZ"}),
+            ("PUT", "/api/v1/templates/shipping", {"zpl": "^XA^XZ"}),
+            ("DELETE", "/api/v1/templates/shipping", {}),
+        ]
+        for method, path, payload in template_requests:
+            with self.subTest(method=method, path=path):
+                denied = client.request(method, path, json=payload)
+                self.assertEqual(denied.status_code, 403)
+                self.assertEqual(error_code(denied.json()), "insufficient_scope")
         self.assertEqual(self.backend.sent, [])
 
         cancelled = client.delete(f"/api/v1/jobs/{job_id}")
@@ -225,6 +246,17 @@ class ApiAuthTests(unittest.TestCase):
         ]:
             with self.subTest(path=path):
                 denied = client.post(path)
+                self.assertEqual(denied.status_code, 403)
+                self.assertEqual(error_code(denied.json()), "insufficient_scope")
+
+        template_requests: list[tuple[str, str, dict[str, object]]] = [
+            ("POST", "/api/v1/templates", {"id": "new", "zpl": "^XA^XZ"}),
+            ("PUT", "/api/v1/templates/shipping", {"zpl": "^XA^XZ"}),
+            ("DELETE", "/api/v1/templates/shipping", {}),
+        ]
+        for method, path, payload in template_requests:
+            with self.subTest(method=method, path=path):
+                denied = client.request(method, path, json=payload)
                 self.assertEqual(denied.status_code, 403)
                 self.assertEqual(error_code(denied.json()), "insufficient_scope")
 

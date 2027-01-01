@@ -167,6 +167,9 @@ class TemplateSummary(BaseModel):
     id: str
     name: str
     description: str | None
+    width_mm: float | None
+    height_mm: float | None
+    gap_mm: float | None
     placeholders: list[str]
 
     @classmethod
@@ -175,6 +178,9 @@ class TemplateSummary(BaseModel):
             id=template.id,
             name=template.name,
             description=template.description,
+            width_mm=template.width_mm,
+            height_mm=template.height_mm,
+            gap_mm=template.gap_mm,
             placeholders=list(template.compiled.placeholders),
         )
 
@@ -188,6 +194,36 @@ class TemplateDetail(TemplateSummary):
             id=template.id,
             name=template.name,
             description=template.description,
+            width_mm=template.width_mm,
+            height_mm=template.height_mm,
+            gap_mm=template.gap_mm,
             placeholders=list(template.compiled.placeholders),
             zpl=template.zpl,
         )
+
+
+class TemplateCreateRequest(BaseModel):
+    """Request body for creating a template."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    id: str = Field(min_length=1, max_length=64)
+    name: str | None = None
+    description: str | None = None
+    width_mm: float | None = None
+    height_mm: float | None = None
+    gap_mm: float | None = None
+    zpl: str
+
+
+class TemplateUpdateRequest(BaseModel):
+    """Request body for replacing an existing template."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: str | None = None
+    description: str | None = None
+    width_mm: float | None = None
+    height_mm: float | None = None
+    gap_mm: float | None = None
+    zpl: str
