@@ -7,9 +7,12 @@ import { AuthPage } from "./auth/AuthPage";
 import { AuthProvider } from "./auth/AuthProvider";
 import { useAuth } from "./auth/authContext";
 import { AppShell } from "./components/AppShell";
+import { RequireAdmin } from "./components/RequireAdmin";
 import { JobsPage } from "./pages/JobsPage";
 import { PrintPage } from "./pages/PrintPage";
 import { PrintersPage } from "./pages/PrintersPage";
+import { TemplateDetailPage } from "./pages/TemplateDetailPage";
+import { TemplateEditorPage } from "./pages/TemplateEditorPage";
 import { TemplatesPage } from "./pages/TemplatesPage";
 
 function AppRoutes(): ReactElement {
@@ -36,6 +39,23 @@ function AppRoutes(): ReactElement {
       <Route element={authenticated ? <AppShell /> : <Navigate to="/auth" replace />}>
         <Route index element={<Navigate to="/templates" replace />} />
         <Route path="templates" element={<TemplatesPage />} />
+        <Route
+          path="templates/new"
+          element={
+            <RequireAdmin>
+              <TemplateEditorPage />
+            </RequireAdmin>
+          }
+        />
+        <Route path="templates/:templateId" element={<TemplateDetailPage />} />
+        <Route
+          path="templates/:templateId/edit"
+          element={
+            <RequireAdmin>
+              <TemplateEditorPage />
+            </RequireAdmin>
+          }
+        />
         <Route path="printers" element={<PrintersPage />} />
         <Route path="jobs" element={<JobsPage />} />
         <Route path="print" element={<PrintPage />} />

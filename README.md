@@ -553,10 +553,12 @@ touched by package upgrades).
 
 The server serves the built React + strict TypeScript management UI
 same-origin after the API routes (built assets live in `zplly/web_static/` and
-ship in release wheels/container images). The current foundation layer provides
-the browser API-key authentication flow, app shell/navigation, and screen
-placeholders; template CRUD, printer/job views, and print forms follow in the
-next stack layers.
+ship in release wheels/container images). The UI currently provides browser
+API-key authentication, the app shell/navigation, and template management:
+searchable list, metadata/placeholder/ZPL detail view, and admin create/edit/
+delete with server validation and delete confirmation. Read-scoped keys can
+browse templates; creating, editing, and deleting require `admin`. Printer/job
+views and print forms remain placeholders for the following stack layers.
 
 - Open `/` in a browser (or use `mise run web-dev` and `http://localhost:5173`
   during development; Vite proxies `/api`, `/healthz`, and `/openapi.json` to
