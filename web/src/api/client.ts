@@ -1,20 +1,32 @@
 import { createClient, createConfig } from "./generated/client";
 import {
   authMe,
+  calibratePrinter as calibratePrinterRequest,
+  cancelJob as cancelJobRequest,
   createTemplate as createTemplateRequest,
   deleteTemplate as deleteTemplateRequest,
+  getJob as getJobRequest,
   getTemplate as getTemplateRequest,
+  listJobs as listJobsRequest,
+  listPrinters as listPrintersRequest,
   listTemplates as listTemplatesRequest,
+  testPrint as testPrintRequest,
   updateTemplate as updateTemplateRequest,
 } from "./generated/sdk.gen";
 import type {
   AuthIdentityResponse,
+  CalibrationResponse,
+  JobResponse,
+  ListJobsData,
+  PrinterResponse,
   TemplateCreateRequest,
   TemplateDetail,
   TemplateSummary,
   TemplateUpdateRequest,
 } from "./generated/types.gen";
 import { toApiError } from "./errors";
+
+export type JobListQuery = NonNullable<ListJobsData["query"]>;
 
 export interface ApiClientOptions {
   readonly getApiKey: () => string | null;
@@ -23,6 +35,12 @@ export interface ApiClientOptions {
 
 export interface ApiClient {
   readonly authMe: () => Promise<AuthIdentityResponse>;
+  readonly listPrinters: () => Promise<PrinterResponse[]>;
+  readonly calibratePrinter: (printerId: string) => Promise<CalibrationResponse>;
+  readonly testPrint: (printerId: string) => Promise<JobResponse>;
+  readonly listJobs: (query?: JobListQuery) => Promise<JobResponse[]>;
+  readonly getJob: (jobId: string) => Promise<JobResponse>;
+  readonly cancelJob: (jobId: string) => Promise<JobResponse>;
   readonly listTemplates: () => Promise<TemplateSummary[]>;
   readonly getTemplate: (templateId: string) => Promise<TemplateDetail>;
   readonly createTemplate: (body: TemplateCreateRequest) => Promise<TemplateDetail>;
@@ -51,6 +69,54 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
   return {
     authMe: async (): Promise<AuthIdentityResponse> => {
       const result = await authMe({ client });
+      if (result.data !== undefined) {
+        return result.data;
+      }
+      throw toApiError(result.error, result.response);
+    },
+    listPrinters: async (): Promise<PrinterResponse[]> => {
+      const result = await listPrintersRequest({ client });
+      if (result.data !== undefined) {
+        return result.data;
+      }
+      throw toApiError(result.error, result.response);
+    },
+    calibratePrinter: async (printerId: string): Promise<CalibrationResponse> => {
+      const result = await calibratePrinterRequest({
+        client,
+        path: { printer_id: printerId },
+      });
+      if (result.data !== undefined) {
+        return result.data;
+      }
+      throw toApiError(result.error, result.response);
+    },
+    testPrint: async (printerId: string): Promise<JobResponse> => {
+      const result = await testPrintRequest({
+        client,
+        path: { printer_id: printerId },
+      });
+      if (result.data !== undefined) {
+        return result.data;
+      }
+      throw toApiError(result.error, result.response);
+    },
+    listJobs: async (query?: JobListQuery): Promise<JobResponse[]> => {
+      const result = await listJobsRequest({ client, query: query ?? {} });
+      if (result.data !== undefined) {
+        return result.data;
+      }
+      throw toApiError(result.error, result.response);
+    },
+    getJob: async (jobId: string): Promise<JobResponse> => {
+      const result = await getJobRequest({ client, path: { job_id: jobId } });
+      if (result.data !== undefined) {
+        return result.data;
+      }
+      throw toApiError(result.error, result.response);
+    },
+    cancelJob: async (jobId: string): Promise<JobResponse> => {
+      const result = await cancelJobRequest({ client, path: { job_id: jobId } });
       if (result.data !== undefined) {
         return result.data;
       }

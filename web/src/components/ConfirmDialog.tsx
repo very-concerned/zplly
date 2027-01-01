@@ -6,6 +6,7 @@ interface ConfirmDialogProps {
   readonly message: string;
   readonly confirmLabel: string;
   readonly pendingLabel: string;
+  readonly confirmTone: "primary" | "danger";
   readonly isPending: boolean;
   readonly error: string | null;
   readonly onConfirm: () => void;
@@ -17,6 +18,7 @@ export function ConfirmDialog({
   message,
   confirmLabel,
   pendingLabel,
+  confirmTone,
   isPending,
   error,
   onConfirm,
@@ -63,7 +65,12 @@ export function ConfirmDialog({
           >
             Cancel
           </button>
-          <button type="button" className="danger-button" onClick={onConfirm} disabled={isPending}>
+          <button
+            type="button"
+            className={confirmTone === "danger" ? "danger-button" : "primary-button"}
+            onClick={onConfirm}
+            disabled={isPending}
+          >
             {isPending ? pendingLabel : confirmLabel}
           </button>
         </div>

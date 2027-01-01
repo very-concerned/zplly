@@ -558,3 +558,188 @@ select {
 .access-denied {
   max-width: 34rem;
 }
+
+.status-badge {
+  border-radius: 999px;
+  display: inline-block;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 0.2rem 0.6rem;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.status-online,
+.status-completed {
+  background: color-mix(in srgb, #1a7f37 18%, transparent);
+  color: #1a7f37;
+}
+
+@media (prefers-color-scheme: dark) {
+  .status-online,
+  .status-completed {
+    color: #7ee2a0;
+  }
+}
+
+.status-offline,
+.status-queued {
+  background: color-mix(in srgb, var(--muted) 20%, transparent);
+  color: var(--muted);
+}
+
+.status-error,
+.status-failed,
+.status-unknown {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.status-sending {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+.status-cancelled {
+  background: color-mix(in srgb, #8a5a00 18%, transparent);
+  color: var(--warning);
+}
+
+.printer-grid {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(21rem, 1fr));
+}
+
+.printer-card {
+  display: grid;
+  gap: 1rem;
+}
+
+.printer-header,
+.job-detail-header {
+  align-items: flex-start;
+  display: flex;
+  gap: 0.75rem;
+  justify-content: space-between;
+}
+
+.printer-header h2 {
+  font-size: 1.2rem;
+  margin: 0;
+}
+
+.printer-facts {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+}
+
+.printer-facts dt {
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.printer-facts dd {
+  margin: 0.15rem 0 0;
+  overflow-wrap: anywhere;
+}
+
+.printer-error,
+.error-panel {
+  background: var(--danger-bg);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  border-radius: 8px;
+  color: var(--danger);
+  margin: 0;
+  padding: 0.65rem 0.8rem;
+}
+
+.error-panel h2 {
+  margin-bottom: 0.4rem;
+}
+
+.error-panel p {
+  margin: 0;
+}
+
+.media-block {
+  border-top: 1px solid var(--border);
+  padding-top: 0.85rem;
+}
+
+.media-block h3 {
+  font-size: 0.95rem;
+  margin-bottom: 0.6rem;
+}
+
+.printer-actions {
+  border-top: 1px solid var(--border);
+  padding-top: 0.85rem;
+}
+
+.notice {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.65rem 0.8rem;
+}
+
+.notice p {
+  margin: 0 0 0.35rem;
+}
+
+.notice p:last-child {
+  margin-bottom: 0;
+}
+
+.success-notice {
+  background: color-mix(in srgb, #1a7f37 12%, transparent);
+  border-color: color-mix(in srgb, #1a7f37 35%, transparent);
+}
+
+.notice-panel {
+  margin-top: 1rem;
+}
+
+.notice-panel p {
+  margin: 0;
+}
+
+.error-panel {
+  margin-top: 1rem;
+}
+
+.filters {
+  justify-content: flex-start;
+}
+
+.compact-field {
+  min-width: 11rem;
+}
+
+.job-id-link {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.blocked-note {
+  color: var(--muted);
+  display: block;
+  font-size: 0.75rem;
+  margin-top: 0.25rem;
+}
+
+.compact-button {
+  padding: 0.35rem 0.6rem;
+  font-size: 0.82rem;
+}
+
+.job-detail-id {
+  overflow-wrap: anywhere;
+}

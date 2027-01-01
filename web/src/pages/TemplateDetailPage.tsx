@@ -157,6 +157,7 @@ export function TemplateDetailPage(): ReactElement {
           message={`Delete ${template.id}? This removes its TOML file and cannot be undone.`}
           confirmLabel="Delete template"
           pendingLabel="Deleting..."
+          confirmTone="danger"
           isPending={deleteMutation.isPending}
           error={deleteError}
           onConfirm={confirmDelete}
