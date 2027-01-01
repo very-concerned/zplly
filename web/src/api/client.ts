@@ -10,15 +10,19 @@ import {
   listJobs as listJobsRequest,
   listPrinters as listPrintersRequest,
   listTemplates as listTemplatesRequest,
+  submitBatch as submitBatchRequest,
+  submitPrint as submitPrintRequest,
   testPrint as testPrintRequest,
   updateTemplate as updateTemplateRequest,
 } from "./generated/sdk.gen";
 import type {
   AuthIdentityResponse,
+  BatchPrintRequest,
   CalibrationResponse,
   JobResponse,
   ListJobsData,
   PrinterResponse,
+  PrintRequest,
   TemplateCreateRequest,
   TemplateDetail,
   TemplateSummary,
@@ -41,6 +45,8 @@ export interface ApiClient {
   readonly listJobs: (query?: JobListQuery) => Promise<JobResponse[]>;
   readonly getJob: (jobId: string) => Promise<JobResponse>;
   readonly cancelJob: (jobId: string) => Promise<JobResponse>;
+  readonly submitPrint: (body: PrintRequest) => Promise<JobResponse>;
+  readonly submitBatch: (body: BatchPrintRequest) => Promise<JobResponse>;
   readonly listTemplates: () => Promise<TemplateSummary[]>;
   readonly getTemplate: (templateId: string) => Promise<TemplateDetail>;
   readonly createTemplate: (body: TemplateCreateRequest) => Promise<TemplateDetail>;
@@ -117,6 +123,20 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     },
     cancelJob: async (jobId: string): Promise<JobResponse> => {
       const result = await cancelJobRequest({ client, path: { job_id: jobId } });
+      if (result.data !== undefined) {
+        return result.data;
+      }
+      throw toApiError(result.error, result.response);
+    },
+    submitPrint: async (body: PrintRequest): Promise<JobResponse> => {
+      const result = await submitPrintRequest({ client, body });
+      if (result.data !== undefined) {
+        return result.data;
+      }
+      throw toApiError(result.error, result.response);
+    },
+    submitBatch: async (body: BatchPrintRequest): Promise<JobResponse> => {
+      const result = await submitBatchRequest({ client, body });
       if (result.data !== undefined) {
         return result.data;
       }

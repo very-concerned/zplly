@@ -558,11 +558,13 @@ API-key authentication, the app shell/navigation, template management
 (searchable list, metadata/placeholder/ZPL detail view, and admin create/edit/
 delete with server validation and delete confirmation), a printer dashboard
 (status, media profile, queue depth, errors, and admin calibrate/test-print
-actions with confirmations), and jobs management (filters, details, polling for
-active jobs, and cancellation for `print`/`admin` keys). Read-scoped keys can
-browse templates, printers, and jobs; template mutations and printer
-maintenance require `admin`. The Print screen remains a placeholder for the
-next stack layer.
+actions with confirmations), jobs management (filters, details, polling for
+active jobs, and cancellation for `print`/`admin` keys), and print submission
+(single and batch forms with dynamic placeholder fields, cutter-aware cut
+options, orderable batch items, validation, and job tracking). Read-scoped keys
+can browse templates, printers, and jobs; template mutations and printer
+maintenance require `admin`, while `print`/`admin` keys can submit and cancel
+print jobs.
 
 - Open `/` in a browser (or use `mise run web-dev` and `http://localhost:5173`
   during development; Vite proxies `/api`, `/healthz`, and `/openapi.json` to

@@ -743,3 +743,98 @@ select {
 .job-detail-id {
   overflow-wrap: anywhere;
 }
+
+.segmented-control {
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  display: inline-flex;
+  gap: 0.2rem;
+  margin-bottom: 1rem;
+  padding: 0.2rem;
+}
+
+.segment {
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  color: var(--muted);
+  font-weight: 600;
+  padding: 0.45rem 0.85rem;
+}
+
+.segment.active {
+  background: var(--surface);
+  box-shadow: 0 1px 3px rgb(15 23 42 / 15%);
+  color: var(--text);
+}
+
+.print-form {
+  display: grid;
+  gap: 1.1rem;
+}
+
+.print-data-section {
+  border-top: 1px solid var(--border);
+  padding-top: 0.9rem;
+}
+
+.print-data-section h2,
+.batch-items-header h2 {
+  font-size: 1.05rem;
+  margin-bottom: 0.6rem;
+}
+
+.submitted-job {
+  margin-bottom: 1rem;
+}
+
+.submitted-job h2 {
+  margin-bottom: 0.5rem;
+}
+
+.submitted-job-line {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.batch-items-header {
+  align-items: baseline;
+  display: flex;
+  gap: 0.75rem;
+  justify-content: space-between;
+}
+
+.batch-items {
+  display: grid;
+  gap: 0.85rem;
+}
+
+.batch-item {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: grid;
+  gap: 0.85rem;
+  margin: 0;
+  padding: 0.85rem;
+}
+
+.batch-item legend {
+  font-weight: 700;
+  padding: 0 0.35rem;
+}
+
+.batch-item-top {
+  align-items: end;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  justify-content: space-between;
+}
+
+.batch-item-actions {
+  padding-bottom: 0.1rem;
+}
