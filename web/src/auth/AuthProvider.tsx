@@ -116,8 +116,8 @@ export function AuthProvider({ children }: AuthProviderProps): ReactElement {
   }, [keyStore, queryClient]);
 
   const value = useMemo<AuthContextValue>(
-    () => ({ status, identity, startupError, signIn, signOut }),
-    [status, identity, startupError, signIn, signOut],
+    () => ({ api: apiClient, status, identity, startupError, signIn, signOut }),
+    [apiClient, status, identity, startupError, signIn, signOut],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
