@@ -14,6 +14,8 @@ prints the result on a locally attached Zebra-compatible USB label printer.
 - Batch printing: print ordered labels as one non-interleaved job, with an
   opt-in single cut after the final label; single-label print jobs can also
   opt in to a cut on cutter-enabled printers.
+- Template management API (admin scope) with atomic TOML persistence and
+  optional label dimensions (`width_mm`, `height_mm`, `gap_mm`).
 - In-memory FIFO queue per printer; jobs wait while the printer is off or
   unplugged and resume when it comes back.
 - REST API, interactive Swagger docs, and `zplly doctor` diagnostics.
@@ -187,6 +189,9 @@ the template ID (`templates/shipping.toml` → `shipping`).
 ```toml
 name = "Shipping label"
 description = "4 x 6 inch shipping label"
+width_mm = 101.6
+height_mm = 152.4
+gap_mm = 3.0
 zpl = '''
 ^XA
 ^CI28
@@ -196,6 +201,10 @@ zpl = '''
 '''
 ```
 
+- `name` defaults to the template ID. `description`, `width_mm`, `height_mm`,
+  and `gap_mm` are optional metadata; dimensions must be finite and greater
+  than 0, and `gap_mm` must be finite and at least 0. Metadata is returned by
+  the API for display and future preview support; it does not change printing.
 - Placeholders use `${identifier}` and are allowed only inside `^FD`/`^FV`
   field data. A placeholder in a command parameter is rejected.
 - Data values must be flat JSON scalars: string, integer, finite number, or
@@ -207,7 +216,10 @@ zpl = '''
 - Non-ASCII output requires a suitable code page/font (for example `^CI28`).
 - `$$` inside field data produces a literal `$`.
 
-Templates are validated at startup; invalid templates fail fast.
+Templates are validated at startup; invalid templates fail fast. The admin
+API can also create, replace, and delete templates; it validates before writing
+and atomically persists `templates/<id>.toml`. Direct edits to template files
+still require a server restart.
 
 ## Running
 
@@ -532,8 +544,11 @@ public. Errors use `{"error": {"code": "...", "message": "..."}}`.
 | `GET` | `/api/v1/printers/{id}` | One printer. |
 | `POST` | `/api/v1/printers/{id}/calibrate` | Apply the media profile and run media calibration (feeds labels). |
 | `POST` | `/api/v1/printers/{id}/test-print` | Enqueue a built-in test label sized to the media profile (`202`). |
-| `GET` | `/api/v1/templates` | Template summaries and placeholder names. |
-| `GET` | `/api/v1/templates/{id}` | Template details including source ZPL. |
+| `GET` | `/api/v1/templates` | Template summaries, metadata, and placeholder names. |
+| `GET` | `/api/v1/templates/{id}` | Template details including source ZPL and metadata. |
+| `POST` | `/api/v1/templates` | Create a template and persist its TOML file (`201`). |
+| `PUT` | `/api/v1/templates/{id}` | Replace a template and rewrite its TOML file. |
+| `DELETE` | `/api/v1/templates/{id}` | Delete a template and remove its TOML file (`204`). |
 
 ### Authentication and API keys
 
@@ -553,7 +568,7 @@ Scopes:
 | --- | --- |
 | `print` | `POST /api/v1/print`, `DELETE /api/v1/jobs/{id}` (cancel queued jobs) |
 | `read` | `GET` jobs, printers, and templates |
-| `admin` | Superset of `print` and `read`, plus `calibrate` and `test-print`; intended for future management endpoints |
+| `admin` | Superset of `print` and `read`, plus `calibrate`, `test-print`, and template create/update/delete |
 
 - Send keys as `Authorization: Bearer zplly_...`.
 - In Swagger UI (`/docs`), click **Authorize** (top right), paste the raw key
@@ -610,6 +625,55 @@ the printer to have `[printers.cutter] enabled = true`, a single-label template
 (no managed `^MM`/`^XB`/`^PQ`/`^CN`/`~JK` commands), and otherwise returns
 `409 cutter_not_enabled` or `422 invalid_cutter_template`. The default
 `"cut": false` on cutter-enabled printers selects tear-off mode.
+
+### Template management
+
+`GET /api/v1/templates` and `GET /api/v1/templates/{id}` require the `read`
+scope (or `admin`). Creating, replacing, and deleting templates requires
+`admin`, validates the same fields and ZPL syntax as startup, and writes
+`templates/<id>.toml` atomically before updating the in-memory template map.
+Accepted jobs keep their already-rendered ZPL snapshot, so edits affect only
+future submissions.
+
+Create (`201 Created`, with a `Location` header):
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/templates \
+  -H "Authorization: Bearer $ZPLLY_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{
+        "id": "asset",
+        "name": "Asset tag",
+        "description": "Small asset label",
+        "width_mm": 50.8,
+        "height_mm": 25.4,
+        "gap_mm": 3.0,
+        "zpl": "^XA^FD${asset_id}^FS^XZ"
+      }'
+```
+
+`PUT /api/v1/templates/{id}` is a full replacement: `zpl` is required,
+`name` defaults to the template ID, and omitted optional metadata is cleared.
+Return `200` with the updated template.
+
+```bash
+curl -X PUT http://127.0.0.1:8000/api/v1/templates/asset \
+  -H "Authorization: Bearer $ZPLLY_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{
+        "name": "Asset tag v2",
+        "description": null,
+        "width_mm": 50.8,
+        "height_mm": 25.4,
+        "zpl": "^XA^FD${asset_id}^FS^XZ"
+      }'
+```
+
+`DELETE /api/v1/templates/{id}` returns `204 No Content`. Errors use
+`409 template_exists`, `404 template_not_found`, `422 invalid_template` for
+invalid template data/ZPL, and `500 template_storage_error` if the TOML file
+cannot be written or removed. A missing templates directory is a storage
+error; create it at startup/config time.
 
 ### Batch printing and cutting
 

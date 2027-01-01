@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi import status as http_status
 
 from zplly.api.auth import require_scope
@@ -15,8 +15,10 @@ from zplly.api.schemas import (
     JobResponse,
     PrinterResponse,
     PrintRequest,
+    TemplateCreateRequest,
     TemplateDetail,
     TemplateSummary,
+    TemplateUpdateRequest,
 )
 from zplly.auth import ApiKeyIdentity, Scope
 from zplly.errors import JobNotFoundError, PrinterNotFoundError, TemplateNotFoundError
@@ -150,10 +152,32 @@ async def test_print(printer_id: str, manager: ManagerDep, _auth: AuthAdmin) -> 
 
 @router.get("/api/v1/templates", response_model=list[TemplateSummary], tags=["templates"])
 async def list_templates(manager: ManagerDep, _auth: AuthRead) -> list[TemplateSummary]:
-    return [
-        TemplateSummary.from_template(template)
-        for template in sorted(manager.templates.values(), key=lambda item: item.id)
-    ]
+    return [TemplateSummary.from_template(template) for template in manager.list_templates()]
+
+
+@router.post(
+    "/api/v1/templates",
+    response_model=TemplateDetail,
+    status_code=http_status.HTTP_201_CREATED,
+    tags=["templates"],
+)
+async def create_template(
+    payload: TemplateCreateRequest,
+    manager: ManagerDep,
+    response: Response,
+    _auth: AuthAdmin,
+) -> TemplateDetail:
+    template = manager.create_template(
+        payload.id,
+        name=payload.name,
+        description=payload.description,
+        zpl=payload.zpl,
+        width_mm=payload.width_mm,
+        height_mm=payload.height_mm,
+        gap_mm=payload.gap_mm,
+    )
+    response.headers["Location"] = f"/api/v1/templates/{template.id}"
+    return TemplateDetail.from_template(template)
 
 
 @router.get(
@@ -162,7 +186,45 @@ async def list_templates(manager: ManagerDep, _auth: AuthRead) -> list[TemplateS
     tags=["templates"],
 )
 async def get_template(template_id: str, manager: ManagerDep, _auth: AuthRead) -> TemplateDetail:
-    template = manager.templates.get(template_id)
+    template = manager.get_template(template_id)
     if template is None:
         raise TemplateNotFoundError(template_id)
     return TemplateDetail.from_template(template)
+
+
+@router.put(
+    "/api/v1/templates/{template_id}",
+    response_model=TemplateDetail,
+    tags=["templates"],
+)
+async def update_template(
+    template_id: str,
+    payload: TemplateUpdateRequest,
+    manager: ManagerDep,
+    _auth: AuthAdmin,
+) -> TemplateDetail:
+    template = manager.update_template(
+        template_id,
+        name=payload.name,
+        description=payload.description,
+        zpl=payload.zpl,
+        width_mm=payload.width_mm,
+        height_mm=payload.height_mm,
+        gap_mm=payload.gap_mm,
+    )
+    return TemplateDetail.from_template(template)
+
+
+@router.delete(
+    "/api/v1/templates/{template_id}",
+    status_code=http_status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    tags=["templates"],
+)
+async def delete_template(
+    template_id: str,
+    manager: ManagerDep,
+    _auth: AuthAdmin,
+) -> Response:
+    manager.delete_template(template_id)
+    return Response(status_code=http_status.HTTP_204_NO_CONTENT)

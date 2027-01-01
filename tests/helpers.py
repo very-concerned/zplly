@@ -84,14 +84,21 @@ def make_template(
     template_id: str = "shipping",
     *,
     zpl: str = "^XA^FDHello ${name}^FS^XZ",
+    description: str | None = None,
+    width_mm: float | None = None,
+    height_mm: float | None = None,
+    gap_mm: float | None = None,
 ) -> Template:
     return Template(
         id=template_id,
         name=template_id.title(),
-        description=None,
+        description=description,
         zpl=zpl,
         compiled=compile_zpl(zpl),
         source_path=Path(f"/tmp/{template_id}.toml"),
+        width_mm=width_mm,
+        height_mm=height_mm,
+        gap_mm=gap_mm,
     )
 
 

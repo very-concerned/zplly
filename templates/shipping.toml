@@ -1,5 +1,7 @@
 name = "Shipping label"
 description = "4 x 6 inch shipping label"
+width_mm = 101.6
+height_mm = 152.4
 zpl = '''
 ^XA
 ^CI28

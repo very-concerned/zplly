@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import tempfile
 import unittest
+from dataclasses import replace
+from pathlib import Path
 
 from tests.fakes import FakeBackend
 from tests.helpers import make_config, make_media, make_printer, make_template, wait_for_job
 from zplly.batches import combine_batch_zpl
-from zplly.config import CutterConfig, MediaConfig, QueueConfig
+from zplly.config import CutterConfig, MediaConfig, QueueConfig, TemplatesConfig
 from zplly.errors import (
     CutterNotEnabledError,
     CutterTemplateError,
@@ -95,6 +98,55 @@ class PrintManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(printer.status, PrinterStatus.ONLINE)
         self.assertEqual(printer.pending_jobs, 0)
         self.assertEqual(printer.device_path, "/dev/fake-shipping")
+
+    async def test_template_edits_apply_to_new_jobs_only(self) -> None:
+        self.backend.set_offline("shipping")
+        templates_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        config = replace(
+            make_config(make_printer("shipping")),
+            templates=TemplatesConfig(directory=templates_dir),
+        )
+        self.manager = PrintManager(config, {}, {"usb": self.backend})
+        await self.manager.start()
+        self.manager.create_template(
+            "shipping",
+            zpl="^XA^FDHello ${name}^FS^XZ",
+        )
+
+        first = self.manager.submit(
+            printer_id="shipping",
+            template_id="shipping",
+            data={"name": "Ada"},
+        )
+        self.manager.update_template(
+            "shipping",
+            zpl="^XA^FDUpdated ${name}^FS^XZ",
+        )
+        second = self.manager.submit(
+            printer_id="shipping",
+            template_id="shipping",
+            data={"name": "Ada"},
+        )
+
+        self.backend.set_online("shipping")
+        await wait_for_job(self.manager, first.id, {JobStatus.COMPLETED})
+        await wait_for_job(self.manager, second.id, {JobStatus.COMPLETED})
+        self.assertEqual(
+            self.backend.sent[0].data,
+            b"^XA^FH_^FDHello Ada^FS^XZ",
+        )
+        self.assertEqual(
+            self.backend.sent[1].data,
+            b"^XA^FH_^FDUpdated Ada^FS^XZ",
+        )
+
+        self.manager.delete_template("shipping")
+        with self.assertRaises(TemplateNotFoundError):
+            self.manager.submit(
+                printer_id="shipping",
+                template_id="shipping",
+                data={"name": "Ada"},
+            )
 
     async def test_offline_printer_holds_jobs_and_resumes_in_order(self) -> None:
         self.backend.set_offline("shipping")

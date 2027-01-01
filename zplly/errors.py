@@ -67,6 +67,22 @@ class TemplateNotFoundError(ZpllyError):
         super().__init__(f"unknown template {template_id!r}")
 
 
+class TemplateExistsError(ZpllyError):
+    """A template with the requested ID already exists."""
+
+    def __init__(self, template_id: str) -> None:
+        self.template_id = template_id
+        super().__init__(f"template {template_id!r} already exists")
+
+
+class TemplateValidationError(ZpllyError):
+    """A submitted template definition is invalid."""
+
+
+class TemplateStorageError(ZpllyError):
+    """A template file could not be written or removed."""
+
+
 class QueueFullError(ZpllyError):
     """Accepting another job would exceed a configured queue limit."""
 

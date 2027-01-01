@@ -25,8 +25,8 @@ queue instead of network printers and on-disk job history.
   API, or jobs.
 - Queue jobs in memory, FIFO per printer, one job at a time per device.
 - Hold jobs while the printer is off or unplugged and resume when it returns.
-- REST API for printing, printer status, job status, cancellation, and
-  read-only listing of templates.
+- REST API for printing, printer status, job status, cancellation, template
+  listing, and admin template CRUD with TOML persistence.
 - Optional per-printer media profile (label size, resolution, tracking, fine
   alignment) with explicit calibration and built-in test-print commands.
   Calibration applies the profile, runs `~JC`, and saves settings; maintenance
@@ -62,8 +62,9 @@ queue instead of network printers and on-disk job history.
   external service requests and no label data leaves the host in v1; any
   preview added later must be explicitly opt-in.
 - Mustache or a general-purpose template language.
-- Template/printer CRUD through the API. Both are file-managed initially; CRUD
-  can arrive with the management UI.
+- Printer CRUD through the API. Printers remain config-file-managed because
+  they contain hardware identity and startup behavior; template CRUD is
+  available to admins.
 - Network printers (TCP 9100), Windows/macOS USB printing, multi-instance
   deployment, or guaranteed physical print confirmation. Network printing is
   the most likely next backend; the backend boundary is designed for it.
@@ -132,7 +133,7 @@ Main components, all inside the `zplly` package:
 | Component | Responsibility |
 | --- | --- |
 | `config` | Load TOML with `tomllib`, validate strictly, produce typed frozen dataclasses. |
-| `templates` | Load one TOML file per template at startup; validate IDs and ZPL. |
+| `templates` | Load one TOML file per template at startup; validate IDs, metadata, and ZPL; persist CRUD changes atomically. |
 | `rendering` | Parse placeholders and emit ZPL-safe field data. Independent of FastAPI. |
 | `jobs` | In-memory job records, per-printer FIFO queues, worker state machines. |
 | `printers.base` | Backend protocol: discover available devices/availability and write a job, with typed outcomes and errors. |
@@ -167,6 +168,9 @@ schema is small:
 ```toml
 name = "Shipping label"
 description = "4 x 6 inch shipping label"
+width_mm = 101.6
+height_mm = 152.4
+gap_mm = 3.0
 zpl = '''
 ^XA
 ^CI28
@@ -177,6 +181,11 @@ zpl = '''
 ```
 
 Rules:
+
+- `name` defaults to the template ID. `description`, `width_mm`, `height_mm`,
+  and `gap_mm` are optional metadata for display and future preview support.
+  Width and height must be finite and greater than 0; gap must be finite and
+  at least 0. Metadata does not affect printing.
 
 - Placeholder syntax is `${identifier}`, with identifiers matching
   `[A-Za-z_][A-Za-z0-9_]*`. There are no filters, loops, or conditionals in
@@ -193,6 +202,10 @@ Rules:
 - Unknown keys in template files are rejected so typos do not go unnoticed.
   Every template is validated at startup; invalid configuration fails fast with
   the file and field name.
+- Admin API CRUD validates before writing and atomically replaces the TOML
+  file, then updates the in-memory template map. Already-queued jobs keep their
+  rendered ZPL snapshot; edits apply to new submissions only. Manual file edits
+  still require a restart.
 
 ### ZPL-safe substitution
 
@@ -386,8 +399,11 @@ makes no outbound requests.
 | `GET` | `/api/v1/printers/{id}` | Details for one printer. |
 | `POST` | `/api/v1/printers/{id}/calibrate` | Apply media profile and run media calibration (feeds labels; exclusive with print jobs). |
 | `POST` | `/api/v1/printers/{id}/test-print` | Enqueue a generated test label sized to the media profile (`template` is `__test_print__`). |
-| `GET` | `/api/v1/templates` | List available templates (metadata only). |
+| `GET` | `/api/v1/templates` | List available templates with metadata and placeholders (no source ZPL). |
 | `GET` | `/api/v1/templates/{id}` | One template's metadata and source, for inspection. |
+| `POST` | `/api/v1/templates` | Create a template and atomically write its TOML file (`201`). |
+| `PUT` | `/api/v1/templates/{id}` | Replace a template and rewrite its TOML file. |
+| `DELETE` | `/api/v1/templates/{id}` | Delete a template and remove its TOML file (`204`). |
 
 Example submission:
 
@@ -411,9 +427,10 @@ but not the rendered ZPL.
 
 Status codes: `401` missing/invalid API key, `403` insufficient scope, `404`
 unknown printer/template/job, `409` cancellation of a job that is already in
-progress/terminal or a missing media profile, `413` oversized
-request/rendering, `422` invalid input or missing placeholder values, `429`
-queue full, `502` printer command failure, `503` printer unavailable for
+progress/terminal, a missing media profile, or a duplicate template ID, `413`
+oversized request/rendering, `422` invalid input/template or missing
+placeholder values, `429` queue full, `500` template storage write/delete
+failure, `502` printer command failure, `503` printer unavailable for
 calibration.
 
 ### Authentication and scopes
@@ -422,7 +439,7 @@ calibration.
   `/docs`, and `/openapi.json` stay public.
 - Scopes: `print` (submit print jobs and cancel queued jobs), `read` (jobs,
   printers, templates), and `admin` (superset of print/read plus calibration,
-  test-print, and future management). Missing/invalid keys return `401
+  test-print, and template create/update/delete). Missing/invalid keys return `401
   unauthorized` with `WWW-Authenticate: Bearer`; missing scope returns `403
   insufficient_scope`.
 - Keys are stored only as `sha256$<hex>` hashes in the key file configured by
@@ -600,9 +617,12 @@ The command returns after the server accepts the job unless `--wait` is given;
    trusted publishing, multi-arch GHCR image with SBOM/provenance, Dockerfile,
    and `RELEASING.md`). Smoke testing on actual Raspberry Pi hardware remains
    future work. Native `.deb`/`.rpm` packages are intentionally deferred.
-5. **Later** — template/printer CRUD, management UI, an explicitly opt-in
-   preview integration, network (TCP 9100) backend, reprint/history features if
-   they are still wanted. These are deliberately outside the initial server.
+5. **Template metadata and CRUD** — optional dimensions metadata and admin
+   create/replace/delete endpoints with atomic TOML persistence, as groundwork
+   for the management UI. Printer management stays config-file based.
+6. **Later** — printer CRUD, management UI, an explicitly opt-in preview
+   integration, network (TCP 9100) backend, reprint/history features if they
+   are still wanted.
 
 ## 11. Review decisions
 
@@ -611,9 +631,10 @@ The command returns after the server accepts the job unless `--wait` is given;
    systems for deployment. Printer backends sit behind an interface so a
    network backend can be added later (most likely first), and non-Linux USB
    backends after that. No queue/API redesign should be required.
-2. **Template/printer management:** read-only API with file-managed TOML
-   templates and printers for the first release. CRUD waits for the management
-   UI.
+2. **Template/printer management:** templates support admin CRUD through the
+   API with atomic TOML persistence and optional metadata for the management UI.
+   Printers remain config-file-managed until safe reload/save semantics are
+   designed.
 3. **Printer identity:** checked on the current development machine: Zebra
    GX420d, USB `0a5f:0084`, serial `YOUR_PRINTER_SERIAL`, exposed as `/dev/usb/lp0`
    via `usblp`; see section 4 for the check procedure and details. Serial-based

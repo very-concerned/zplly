@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import tempfile
 import time
 import unittest
+from dataclasses import replace
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 from httpx2 import Response
@@ -11,12 +14,12 @@ from tests.helpers import make_config, make_media, make_printer, make_template
 from zplly.api.app import create_app
 from zplly.auth import ApiKeyRecord, ApiKeyStore, Scope, hash_api_key
 from zplly.batches import combine_batch_zpl
-from zplly.config import Config, CutterConfig, QueueConfig
+from zplly.config import Config, CutterConfig, QueueConfig, TemplatesConfig
 from zplly.manager import PrintManager
 from zplly.media import build_calibration_zpl, build_test_label_zpl
 from zplly.printers.base import PrinterError, SendFailure
 from zplly.rendering import render_zpl
-from zplly.templates import Template
+from zplly.templates import Template, load_template
 
 TEST_API_KEY = "zplly_test_admin_key"
 TEST_KEY_STORE = ApiKeyStore(
@@ -81,7 +84,7 @@ class ApiTests(unittest.TestCase):
     ) -> TestClient:
         manager = PrintManager(
             config or make_config(make_printer("shipping")),
-            templates or {"shipping": make_template("shipping")},
+            templates if templates is not None else {"shipping": make_template("shipping")},
             {"usb": self.backend},
         )
         app = create_app(
@@ -605,6 +608,133 @@ class ApiTests(unittest.TestCase):
         missing_template = client.get("/api/v1/templates/missing")
         self.assertEqual(missing_template.status_code, 404)
         self.assertEqual(error_code(object_body(missing_template)), "template_not_found")
+
+    def test_template_crud_persists_files_and_metadata(self) -> None:
+        templates_dir = Path(self.enterContext(tempfile.TemporaryDirectory())) / "templates"
+        templates_dir.mkdir()
+        config = replace(
+            make_config(make_printer("shipping")),
+            templates=TemplatesConfig(directory=templates_dir),
+        )
+        client = self.make_client(config=config, templates={})
+        zpl = "^XA^FDHello ${name}^FS^XZ"
+
+        created_response = client.post(
+            "/api/v1/templates",
+            json={
+                "id": "shipping",
+                "name": "Shipping label",
+                "description": "4 x 6 inch label",
+                "width_mm": 101.6,
+                "height_mm": 152.4,
+                "gap_mm": 3.0,
+                "zpl": zpl,
+            },
+        )
+        self.assertEqual(created_response.status_code, 201)
+        self.assertEqual(created_response.headers.get("location"), "/api/v1/templates/shipping")
+        created = object_body(created_response)
+        self.assertEqual(created["id"], "shipping")
+        self.assertEqual(created["name"], "Shipping label")
+        self.assertEqual(created["width_mm"], 101.6)
+        self.assertEqual(created["height_mm"], 152.4)
+        self.assertEqual(created["gap_mm"], 3.0)
+        self.assertEqual(created["placeholders"], ["name"])
+        self.assertEqual(created["zpl"], zpl)
+
+        path = templates_dir / "shipping.toml"
+        loaded = load_template(path)
+        self.assertEqual(loaded.width_mm, 101.6)
+        self.assertEqual(loaded.height_mm, 152.4)
+        self.assertEqual(loaded.gap_mm, 3.0)
+
+        summaries = list_body(client.get("/api/v1/templates"))
+        self.assertEqual(len(summaries), 1)
+        self.assertEqual(summaries[0]["width_mm"], 101.6)
+        self.assertNotIn("zpl", summaries[0])
+        detail = object_body(client.get("/api/v1/templates/shipping"))
+        self.assertEqual(detail["zpl"], zpl)
+
+        updated_response = client.put(
+            "/api/v1/templates/shipping",
+            json={
+                "description": None,
+                "width_mm": 50.8,
+                "height_mm": 25.4,
+                "zpl": "^XA^FDUpdated ${name}^FS^XZ",
+            },
+        )
+        self.assertEqual(updated_response.status_code, 200)
+        updated = object_body(updated_response)
+        self.assertEqual(updated["name"], "shipping")
+        self.assertIsNone(updated["description"])
+        self.assertEqual(updated["width_mm"], 50.8)
+        self.assertEqual(updated["height_mm"], 25.4)
+        self.assertIsNone(updated["gap_mm"])
+        self.assertEqual(updated["placeholders"], ["name"])
+        reloaded = load_template(path)
+        self.assertEqual(reloaded.name, "shipping")
+        self.assertIsNone(reloaded.description)
+        self.assertEqual(reloaded.width_mm, 50.8)
+        self.assertEqual(reloaded.height_mm, 25.4)
+        self.assertIsNone(reloaded.gap_mm)
+        self.assertEqual(reloaded.zpl, "^XA^FDUpdated ${name}^FS^XZ")
+
+        duplicate = client.post(
+            "/api/v1/templates",
+            json={"id": "shipping", "zpl": "^XA^FDOther^FS^XZ"},
+        )
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual(error_code(object_body(duplicate)), "template_exists")
+        self.assertIn("Updated ${name}", path.read_text(encoding="utf-8"))
+
+        missing_update = client.put(
+            "/api/v1/templates/missing",
+            json={"zpl": "^XA^XZ"},
+        )
+        self.assertEqual(missing_update.status_code, 404)
+        self.assertEqual(error_code(object_body(missing_update)), "template_not_found")
+
+        deleted = client.delete("/api/v1/templates/shipping")
+        self.assertEqual(deleted.status_code, 204)
+        self.assertEqual(deleted.content, b"")
+        self.assertFalse(path.exists())
+        self.assertEqual(client.get("/api/v1/templates/shipping").status_code, 404)
+        self.assertEqual(client.delete("/api/v1/templates/shipping").status_code, 404)
+
+    def test_template_crud_validates_payloads(self) -> None:
+        templates_dir = Path(self.enterContext(tempfile.TemporaryDirectory())) / "templates"
+        templates_dir.mkdir()
+        config = replace(
+            make_config(make_printer("shipping")),
+            templates=TemplatesConfig(directory=templates_dir),
+        )
+        client = self.make_client(config=config, templates={})
+
+        cases: list[tuple[dict[str, object], str]] = [
+            ({"id": "bad-id", "zpl": "not zpl"}, "invalid_template"),
+            ({"id": "Bad ID", "zpl": "^XA^XZ"}, "invalid_template"),
+            ({"id": "blank", "name": "   ", "zpl": "^XA^XZ"}, "invalid_template"),
+            (
+                {"id": "width", "width_mm": 0, "zpl": "^XA^XZ"},
+                "invalid_template",
+            ),
+            (
+                {"id": "gap", "gap_mm": -1.0, "zpl": "^XA^XZ"},
+                "invalid_template",
+            ),
+            (
+                {"id": "extra", "zpl": "^XA^XZ", "unknown": True},
+                "validation_error",
+            ),
+        ]
+        for payload, expected_code in cases:
+            with self.subTest(payload=payload):
+                response = client.post("/api/v1/templates", json=payload)
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(error_code(object_body(response)), expected_code)
+        self.assertEqual(list(templates_dir.iterdir()), [])
+        self.assertEqual(list_body(client.get("/api/v1/templates")), [])
 
     def test_printer_media_and_maintenance_endpoints(self) -> None:
         media = make_media()
