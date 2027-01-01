@@ -154,6 +154,49 @@ class CliTests(unittest.TestCase):
     def test_package_version_matches_metadata(self) -> None:
         self.assertEqual(__version__, importlib.metadata.version("zplly"))
 
+    def test_openapi_export_check_and_stdout(self) -> None:
+        output = self.directory / "schema" / "openapi.json"
+        code, stdout, stderr = self.run_cli("openapi", "--output", str(output))
+        self.assertEqual(code, 0)
+        self.assertEqual(stdout, "")
+        self.assertEqual(stderr, "")
+        rendered = output.read_text(encoding="utf-8")
+        schema_obj: object = json.loads(rendered)
+        assert isinstance(schema_obj, dict)
+        schema: dict[str, object] = schema_obj
+        paths_obj = schema["paths"]
+        assert isinstance(paths_obj, dict)
+        for path in [
+            "/api/v1/auth/me",
+            "/api/v1/print",
+            "/api/v1/print/batch",
+            "/api/v1/templates",
+            "/healthz",
+        ]:
+            self.assertIn(path, paths_obj)
+        self.assertNotIn("/{full_path}", paths_obj)
+        components_obj = schema["components"]
+        assert isinstance(components_obj, dict)
+        schemes_obj = components_obj["securitySchemes"]
+        assert isinstance(schemes_obj, dict)
+        self.assertIn("ZpllyBearer", schemes_obj)
+
+        code, stdout, stderr = self.run_cli("openapi", "--check", str(output))
+        self.assertEqual(code, 0)
+        self.assertEqual(stdout, "")
+        self.assertEqual(stderr, "")
+
+        output.write_text(rendered + "\n", encoding="utf-8")
+        code, stdout, stderr = self.run_cli("openapi", "--check", str(output))
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("out of date", stderr)
+
+        code, stdout, stderr = self.run_cli("openapi")
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertEqual(json.loads(stdout), schema)
+
     def test_validate_config_success(self) -> None:
         config = self.write_valid_project()
         code, stdout, stderr = self.run_cli("validate-config", "--config", str(config))

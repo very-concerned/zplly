@@ -86,6 +86,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _apikey_revoke(args.config, args.name)
     if args.command == "serve":
         return _serve(args.config)
+    if args.command == "openapi":
+        return _openapi_command(args.output, args.check)
 
     parser.error(f"unknown command: {args.command}")
     return 2
@@ -107,6 +109,25 @@ def _build_parser() -> argparse.ArgumentParser:
     ]:
         command_parser = subparsers.add_parser(name, help=help_text)
         _add_config_argument(command_parser)
+
+    openapi_parser = subparsers.add_parser(
+        "openapi",
+        help="export or check the deterministic OpenAPI schema for the frontend contract",
+    )
+    openapi_group = openapi_parser.add_mutually_exclusive_group()
+    openapi_group.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="write the OpenAPI schema JSON to PATH (default: standard output)",
+    )
+    openapi_group.add_argument(
+        "--check",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="verify PATH matches the generated schema and exit non-zero on drift",
+    )
 
     calibrate_parser = subparsers.add_parser(
         "calibrate",
@@ -934,6 +955,49 @@ def _apikey_revoke(config_path: Path, name: str) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(f"revoked API key {name!r}; restart zplly to apply the change")
+    return 0
+
+
+def _openapi_command(output: Path | None, check: Path | None) -> int:
+    try:
+        from zplly.api.app import build_openapi_schema
+    except ModuleNotFoundError as exc:
+        print(
+            f"error: server dependencies are missing ({exc.name}); "
+            "install with `pip install 'zplly[server]'`",
+            file=sys.stderr,
+        )
+        return 1
+
+    rendered = json.dumps(build_openapi_schema(), indent=2, sort_keys=True) + "\n"
+    if check is not None:
+        try:
+            existing = check.read_text(encoding="utf-8")
+        except OSError as exc:
+            print(
+                f"error: cannot read {check}: {exc.strerror or exc}",
+                file=sys.stderr,
+            )
+            return 1
+        if existing != rendered:
+            print(
+                f"error: {check} is out of date; run `zplly openapi --output {check}`",
+                file=sys.stderr,
+            )
+            return 1
+        return 0
+    if output is not None:
+        try:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(rendered, encoding="utf-8")
+        except OSError as exc:
+            print(
+                f"error: cannot write {output}: {exc.strerror or exc}",
+                file=sys.stderr,
+            )
+            return 1
+        return 0
+    sys.stdout.write(rendered)
     return 0
 
 

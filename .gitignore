@@ -9,3 +9,8 @@ build/
 dist/
 api_keys.toml
 .DS_Store
+web/node_modules/
+!web/.npmrc
+web/dist/
+web/coverage/
+zplly/web_static/

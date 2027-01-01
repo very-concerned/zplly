@@ -50,10 +50,10 @@ jobs:
       - name: Tests
         run: uv run --no-sync python -m unittest discover -s tests -t .
 
-  build:
-    name: Build distributions
+  web:
+    name: Web checks
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -66,15 +66,70 @@ jobs:
       - name: Install Python 3.12
         run: uv python install 3.12
 
+      - name: Install Python dependencies
+        run: uv sync --locked --python 3.12 --extra server --extra client
+
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci --prefix web
+
+      - name: OpenAPI schema drift check
+        run: uv run --no-sync zplly openapi --check web/openapi.json
+
+      - name: Frontend checks
+        run: npm --prefix web run check
+
+  build:
+    name: Build distributions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+          cache-python: true
+
+      - name: Install Python 3.12
+        run: uv python install 3.12
+
+      - name: Install Python dependencies
+        run: uv sync --locked --python 3.12 --extra server --extra client
+
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci --prefix web
+
+      - name: Check frontend contract
+        run: |
+          uv run --no-sync zplly openapi --check web/openapi.json
+          npm --prefix web run api:check
+
+      - name: Build frontend
+        run: npm --prefix web run build
+
       - name: Build wheel and sdist
         run: uv build
 
-      - name: Verify client-only install and extras metadata
+      - name: Verify client-only install, extras metadata, and UI assets
         run: |
           uv venv --python 3.12 --seed /tmp/zplly-client
           /tmp/zplly-client/bin/pip install --no-deps dist/zplly-*.whl
           /tmp/zplly-client/bin/python - <<'PY'
           import importlib.util
+          import tarfile
           import zipfile
           from pathlib import Path
 
@@ -85,13 +140,22 @@ jobs:
 
           wheel = next(Path("dist").glob("*.whl"))
           with zipfile.ZipFile(wheel) as archive:
+              names = archive.namelist()
               metadata = archive.read(
-                  next(name for name in archive.namelist() if name.endswith("METADATA"))
+                  next(name for name in names if name.endswith("METADATA"))
               ).decode()
+              assert "zplly/web_static/index.html" in names
+              assert any(name.startswith("zplly/web_static/assets/") and name.endswith(".js") for name in names)
           assert "Provides-Extra: client" in metadata
           assert "Provides-Extra: server" in metadata
           assert "Requires-Dist: fastapi" in metadata
           assert "extra == 'server'" in metadata
+
+          sdist = next(Path("dist").glob("*.tar.gz"))
+          with tarfile.open(sdist) as archive:
+              sdist_names = archive.getnames()
+              assert any(name.endswith("/zplly/web_static/index.html") for name in sdist_names)
+              assert any("/web/package.json" in name for name in sdist_names)
           PY
           /tmp/zplly-client/bin/zplly version
           /tmp/zplly-client/bin/zplly print --help >/dev/null

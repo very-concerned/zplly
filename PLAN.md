@@ -508,18 +508,19 @@ Out of scope for the initial UI:
 ### 7.2 Repository, build, and serving
 
 - Add a top-level `web/` directory (sibling to `zplly/`) containing the SPA
-  source, `package.json`, committed `package-lock.json`, Vite/TypeScript/ESLint
-  configuration, and tests. Generated build output (`web/dist/`) and
-  `node_modules/` are ignored.
+  source, `package.json`, committed `package-lock.json` (with `min-release-age=3`
+  in `web/.npmrc` plus patched transitive dev-dependency overrides), Vite/
+  TypeScript/ESLint configuration, and tests. `node_modules/`, any legacy
+  `web/dist/`, and the generated `zplly/web_static/` output are ignored by git.
 - Pin Node LTS and npm in `.mise.toml`; add tasks for web setup (`npm ci`),
   dev server, build, format/lint/typecheck, tests, and API generation. Node is a
   development/CI/release-build dependency only.
-- CI and release builds run `npm ci && npm run build` before `uv build`. The
-  built output is force-included into the wheel as `zplly/web_static/` and into
-  the sdist so a published source distribution does not need Node to build a
-  wheel with the UI. A build check verifies the wheel contains `index.html` and
-  hashed assets, and that a client-only install still has no Python server
-  dependencies.
+- Vite builds directly into `zplly/web_static/`, which Hatchling includes in
+  the wheel package and (via build artifacts) in the sdist. CI and release
+  builds run `npm ci && npm run build` before `uv build`; a source build without
+  the frontend still succeeds as an API/CLI-only package (the server shows the
+  build hint at `/`), and a build check verifies release wheel/sdist assets plus
+  the client-only install still has no Python server dependencies.
 - FastAPI serves the SPA same-origin after the API routes:
   - `GET /assets/*` serves hashed Vite assets with immutable caching;
     `index.html` is served with no-cache semantics.
@@ -541,8 +542,9 @@ Out of scope for the initial UI:
 
 ### 7.3 TypeScript, linting, and frontend tests
 
-- Use React function components with StrictMode, Vite, React Router, TanStack
-  Query for server state, React Hook Form + Zod for typed forms, and CSS Modules
+- Use React function components with StrictMode, Vite, React Router
+  (`react-router` v8+), TanStack Query for server state, React Hook Form + Zod
+  for typed forms, and CSS Modules
   with CSS custom properties for a small accessible design system. No
   component/font/icon CDN; icons are local inline SVG components.
 - TypeScript is configured with the strictest practical set: `strict`,
@@ -551,8 +553,9 @@ Out of scope for the initial UI:
   `noPropertyAccessFromIndexSignature`, `noUnusedLocals`,
   `noUnusedParameters`, `useUnknownInCatchVariables`, `verbatimModuleSyntax`,
   `allowUnreachableCode: false`, `allowUnusedLabels: false`, and
-  `skipLibCheck: false` unless a third-party declaration makes that impossible.
-  All source files are `.ts`/`.tsx`; no JavaScript source.
+  `skipLibCheck: true` because third-party packages (including the code
+  generator's declarations) are not strict-clean. All source files are
+  `.ts`/`.tsx`; no JavaScript source.
 - ESLint uses the flat config with `typescript-eslint` type-aware
   `strictTypeChecked` and `stylisticTypeChecked` rule sets, React Hooks rules,
   and explicit bans on `any`, unsafe member access, floating promises, and
@@ -561,8 +564,11 @@ Out of scope for the initial UI:
 - No hand-written `any`; unknowns are narrowed with type guards (for example
   parsing the API error envelope), discriminated unions are handled with
   exhaustive `switch`/`never` checks, and component props are explicitly typed.
-  The generated OpenAPI schema file is excluded from lint rules that cannot
-  understand generated code but is still type-checked.
+  Generated OpenAPI client files are excluded from lint rules and carry a
+  generated `// @ts-nocheck` header because `@hey-api/openapi-ts` output is not
+  `exactOptionalPropertyTypes`-clean; hand-written code remains strict and
+  consumes the generated types. Npm installs enforce a three-day minimum
+  release age (`min-release-age=3` in `web/.npmrc` and user npm config).
 - Tests use Vitest + React Testing Library + `user-event` + MSW. MSW handlers
   are typed against the generated OpenAPI paths/response types so test fixtures
   cannot drift from the contract. Component tests cover auth gating and storage,
@@ -584,19 +590,20 @@ are no hand-maintained DTOs or ad-hoc `fetch` calls.
   scope), returning the key `name` and effective `scopes`. This lets the UI
   verify a key and decide which admin/print controls to enable without needing
   the `read` scope just to test authentication.
-- Check in the canonical `web/openapi.json` and generate
-  `web/src/api/generated/schema.d.ts` with `openapi-typescript` from that file.
-  Both are generated, committed, and reviewed like lockfiles; no generated type
-  is edited by hand.
-- Use `openapi-fetch` with `paths` from the generated schema. A thin typed
-  `apiClient` module wraps it to:
-  - add the current `Authorization: Bearer <key>` header from the auth store,
+- Check in the canonical `web/openapi.json` and generate the typed client, SDK,
+  and model files under `web/src/api/generated/` with `@hey-api/openapi-ts`
+  (pinned exact version) from that file. Generated files are committed and
+  reviewed like lockfiles; no generated type is edited by hand.
+- Use the generated fetch client + SDK (built into the generated output) rather
+  than hand-written fetch calls. A thin typed `apiClient` module configures its
+  `auth`/interceptors from the auth store and wraps SDK calls to:
+  - attach the current `Authorization: Bearer <key>` header from the auth store,
   - parse the typed `{error: {code, message}}` envelope with a type guard into a
     typed `ApiError` (status + code + message),
   - route 401 responses through the auth-actions callback (clear key/cache,
     return to `/auth`) and expose 403/409/422/5xx errors to screens.
-- Scripts: `npm run api:generate` regenerates the TypeScript schema from
-  `web/openapi.json`; `npm run api:check` regenerates into a temp location and
+- Scripts: `npm run api:generate` regenerates the generated client from
+  `web/openapi.json`; `npm run api:check` regenerates into a temp directory and
   fails on drift. CI runs `zplly openapi --check web/openapi.json` and
   `npm run api:check`, so any backend API change and its checked-in schema/types
   must land together.
@@ -681,10 +688,10 @@ Flow and storage rules:
 
 ### 7.7 Development, CI, and release integration
 
-- `.mise.toml` gains Node LTS, `web-setup`, `web-dev`, `web-build`, `web-check`
-  (format/lint/typecheck/tests/API drift/type build), and `api-generate` tasks.
-  `mise run check` runs Python checks plus web checks after setup; Python-only
-  workflows continue to work without Node.
+- `.mise.toml` gains Node LTS, `setup` runs `npm ci` after Python sync,
+  `web-dev`, `web-build`, `web-check` (format/lint/typecheck/tests/API drift/
+  type build), and `api-generate` tasks. `mise run check` runs Python checks
+  plus web checks; Python-only workflows continue to work without Node.
 - CI adds a `web` job (Node + Python/uv for schema export) that runs the
   OpenAPI drift check, `npm ci`, format/lint/typecheck/tests, and `npm run
   build`. The distribution build job builds the web assets first, runs `uv
@@ -942,10 +949,10 @@ The command returns after the server accepts the job unless `--wait` is given;
 7. **Frontend architecture:** React + Vite + strictest practical TypeScript,
    ESLint type-aware rules + Prettier, TanStack Query for server state, React
    Router, React Hook Form + Zod, and CSS Modules without a CDN/UI kit. All HTTP
-   calls go through `openapi-fetch` types generated from the checked-in
-   FastAPI OpenAPI schema; the schema and generated types are drift-checked in
-   CI. Node is a build/dev-only dependency; FastAPI serves built assets
-   same-origin.
+   calls go through the typed fetch client/SDK generated by
+   `@hey-api/openapi-ts` from the checked-in FastAPI OpenAPI schema; the schema
+   and generated output are drift-checked in CI. Node is a build/dev-only
+   dependency; FastAPI serves built assets same-origin.
 
 There are no open design questions blocking implementation. Remaining
 unknowns are hardware/runtime behaviours (power cycling, unplugging mid-job,

@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import cast
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -16,7 +18,9 @@ from zplly.api.errors import error_response, map_domain_error
 from zplly.api.middleware import RequestSizeLimitMiddleware
 from zplly.api.routes import router
 from zplly.api.schemas import ErrorResponse
+from zplly.api.static import add_ui_routes, resolve_web_assets
 from zplly.auth import ApiKeyStore, load_key_store
+from zplly.config import AuthConfig, Config, QueueConfig, ServerConfig, TemplatesConfig
 from zplly.errors import AuthenticationError, ZpllyError
 from zplly.manager import PrintManager
 
@@ -37,7 +41,12 @@ _ERROR_RESPONSES: dict[int | str, dict[str, object]] = {
 }
 
 
-def create_app(manager: PrintManager, *, api_keys: ApiKeyStore | None = None) -> FastAPI:
+def create_app(
+    manager: PrintManager,
+    *,
+    api_keys: ApiKeyStore | None = None,
+    web_assets: Path | None = None,
+) -> FastAPI:
     """Build the FastAPI application around a print manager."""
     if api_keys is None:
         api_keys = load_key_store(manager.config.auth.keys_file)
@@ -70,11 +79,27 @@ def create_app(manager: PrintManager, *, api_keys: ApiKeyStore | None = None) ->
         max_bytes=manager.config.queue.max_request_bytes,
     )
     app.include_router(router)
+    add_ui_routes(app, resolve_web_assets(web_assets))
 
     app.add_exception_handler(ZpllyError, _handle_zplly_error)
     app.add_exception_handler(RequestValidationError, _handle_validation_error)
     app.add_exception_handler(StarletteHTTPException, _handle_http_exception)
     return app
+
+
+def build_openapi_schema() -> dict[str, object]:
+    """Build the FastAPI OpenAPI schema without loading config or starting workers."""
+    config = Config(
+        source_path=Path("zplly.toml").resolve(),
+        server=ServerConfig(),
+        templates=TemplatesConfig(directory=Path("templates").resolve()),
+        queue=QueueConfig(),
+        auth=AuthConfig(keys_file=Path("api_keys.toml").resolve()),
+        printers=(),
+    )
+    manager = PrintManager(config, {}, {})
+    app = create_app(manager, api_keys=ApiKeyStore())
+    return cast("dict[str, object]", app.openapi())
 
 
 async def _handle_zplly_error(_request: Request, exc: Exception) -> JSONResponse:

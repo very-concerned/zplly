@@ -64,6 +64,9 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["zplly"]
 
+[tool.hatch.build]
+artifacts = ["zplly/web_static"]
+
 [tool.ruff]
 target-version = "py312"
 line-length = 100
